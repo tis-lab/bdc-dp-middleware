@@ -26,6 +26,13 @@ DECLARE
   group_row record; candidate record; term_count integer; bad integer;
   studies jsonb; terms jsonb; availability jsonb; closure_data jsonb; warnings jsonb := '[]';
   source_oid oid;
+  phase integer; atoms jsonb; next_atoms jsonb; atom jsonb;
+  inside_members integer[]; outside_members integer[];
+  totals jsonb := '{}'; eligible_facets jsonb := '{}';
+  secret text := current_setting('synthetic.noise_key',true);
+  key_bytes bytea; ipad bytea; opad bytea; bits bytea; digest bytea;
+  pos integer; ord integer; hash_value bigint;
+
   payload jsonb; source_meta jsonb := '{}'; fingerprint text;
 BEGIN
   IF r IS NULL OR r !~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,30}$' THEN
@@ -35,6 +42,18 @@ BEGIN
     RAISE EXCEPTION 'Set synthetic.confirm=true only for confirmed synthetic data';
   END IF;
   IF max_terms < 1 OR max_terms > 500 THEN RAISE EXCEPTION 'synthetic.max_terms must be 1..500'; END IF;
+  IF secret IS NULL OR length(secret)<32 THEN RAISE EXCEPTION 'Set synthetic.noise_key to the existing middleware synthetic noise key (32+ characters)'; END IF;
+  IF current_setting('synthetic.accept_demo_republication',true) IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'This changes an existing synthetic publication; confirm an isolated demo with synthetic.accept_demo_republication=true';
+  END IF;
+  key_bytes:=convert_to(secret,'UTF8');
+  IF octet_length(key_bytes)>64 THEN key_bytes:=sha256(key_bytes); END IF;
+  key_bytes:=key_bytes||decode(repeat('00',64-octet_length(key_bytes)),'hex');
+  ipad:=key_bytes; opad:=key_bytes;
+  FOR pos IN 0..63 LOOP
+    ipad:=set_byte(ipad,pos,get_byte(key_bytes,pos)#54);
+    opad:=set_byte(opad,pos,get_byte(key_bytes,pos)#92);
+  END LOOP;
   PERFORM pg_advisory_xact_lock(hashtext('synthetic-sql-index:'||r));
   LOCK TABLE hm.participant_ordinal, hm.participant_attribute, hm.event, hm.release_check IN SHARE MODE;
   SELECT jsonb_object_agg(name,body) INTO before_core FROM (
@@ -136,28 +155,59 @@ BEGIN
     END LOOP;
     planned:=planned||jsonb_build_array(row_data||jsonb_build_object('roots',roots));
   END LOOP;
-  -- Apply repeatable demo noise and suppress small differences between released sets.
-  -- These rules are for synthetic testing, not production disclosure approval.
-  FOR candidate IN SELECT key,value FROM jsonb_each(candidates) ORDER BY jsonb_array_length(value) DESC,key COLLATE "C" LOOP
-    members:=ARRAY(SELECT value::integer FROM jsonb_array_elements_text(candidate.value));
-    state:='REPORTED';
-    IF cardinality(members)<threshold THEN state:='BELOW_MIN_COUNT';
+  -- Release totals first. Facets of withheld rows must not reserve populations.
+  FOR row_data IN SELECT value FROM jsonb_array_elements(planned) LOOP
+    totals:=totals||jsonb_build_object(encode(sha256(convert_to((row_data->'members')::text,'UTF8')),'hex'),row_data->'members');
+  END LOOP;
+  SELECT jsonb_build_array(jsonb_agg(ordinal ORDER BY ordinal)) INTO atoms FROM hm.participant_ordinal WHERE release=r;
+  FOR phase IN 1..2 LOOP
+    IF phase=1 THEN candidates:=totals;
     ELSE
-      FOR child IN SELECT value FROM jsonb_array_elements(safe_sets) LOOP
-        other_members:=ARRAY(SELECT value::integer FROM jsonb_array_elements_text(child));
-        IF cardinality(ARRAY(SELECT unnest(members) EXCEPT SELECT unnest(other_members))) BETWEEN 1 AND threshold-1
-           OR cardinality(ARRAY(SELECT unnest(other_members) EXCEPT SELECT unnest(members))) BETWEEN 1 AND threshold-1 THEN
-          state:='WITHHELD'; EXIT;
-        END IF;
+      candidates:='{}';
+      FOR row_data IN SELECT value FROM jsonb_array_elements(planned) LOOP
+        set_key:=encode(sha256(convert_to((row_data->'members')::text,'UTF8')),'hex');
+        IF released->set_key->>'count_status' <> 'REPORTED' THEN CONTINUE; END IF;
+        FOR bucket IN SELECT value FROM jsonb_array_elements(row_data->'roots') LOOP
+          candidates:=candidates||jsonb_build_object(encode(sha256(convert_to((bucket->'members')::text,'UTF8')),'hex'),bucket->'members');
+          FOR child IN SELECT value FROM jsonb_array_elements(bucket->'values') LOOP
+            candidates:=candidates||jsonb_build_object(encode(sha256(convert_to((child->'members')::text,'UTF8')),'hex'),child->'members');
+          END LOOP;
+        END LOOP;
       END LOOP;
     END IF;
-    entry:=jsonb_build_object('count_mode','OBFUSCATED','count_status',state);
-    IF state='REPORTED' THEN
-      noisy:=cardinality(members)+(('x'||substr(md5(r||':'||candidate.key),1,8))::bit(32)::bigint%7)::integer-3;
-      entry:=entry||jsonb_build_object('participant_count',greatest(0,noisy));
-      safe_sets:=safe_sets||jsonb_build_array(candidate.value);
-    END IF;
-    released:=released||jsonb_build_object(candidate.key,entry);
+    FOR candidate IN SELECT key,value FROM jsonb_each(candidates) ORDER BY jsonb_array_length(value) DESC,key COLLATE "C" LOOP
+      IF released ? candidate.key THEN CONTINUE; END IF;
+      members:=ARRAY(SELECT value::integer FROM jsonb_array_elements_text(candidate.value));
+      state:='REPORTED'; next_atoms:='[]';
+      IF cardinality(members)<threshold THEN state:='BELOW_MIN_COUNT';
+      ELSE
+        -- Every combination of released populations is a union of these atoms.
+        -- Reject a split that would expose a nonempty group smaller than ten.
+        FOR atom IN SELECT value FROM jsonb_array_elements(atoms) LOOP
+          other_members:=ARRAY(SELECT value::integer FROM jsonb_array_elements_text(atom));
+          inside_members:=ARRAY(SELECT unnest(other_members) INTERSECT SELECT unnest(members) ORDER BY 1);
+          outside_members:=ARRAY(SELECT unnest(other_members) EXCEPT SELECT unnest(members) ORDER BY 1);
+          IF cardinality(inside_members) BETWEEN 1 AND threshold-1 OR cardinality(outside_members) BETWEEN 1 AND threshold-1 THEN
+            state:='WITHHELD'; EXIT;
+          END IF;
+          IF cardinality(inside_members)>0 THEN next_atoms:=next_atoms||jsonb_build_array(to_jsonb(inside_members)); END IF;
+          IF cardinality(outside_members)>0 THEN next_atoms:=next_atoms||jsonb_build_array(to_jsonb(outside_members)); END IF;
+        END LOOP;
+      END IF;
+      entry:=jsonb_build_object('count_mode','OBFUSCATED','count_status',state);
+      IF state='REPORTED' THEN
+        atoms:=next_atoms;
+        IF members[1]<0 OR members[cardinality(members)]>10000000 THEN RAISE EXCEPTION 'Ordinal outside supported synthetic bounds'; END IF;
+        bits:=decode(repeat('00',members[cardinality(members)]/8+1),'hex');
+        FOREACH ord IN ARRAY members LOOP bits:=set_byte(bits,ord/8,get_byte(bits,ord/8)|(1<<(ord%8))); END LOOP;
+        digest:=sha256(opad||sha256(ipad||convert_to(r,'UTF8')||decode('00','hex')||bits));
+        hash_value:=get_byte(digest,0)::bigint*16777216+get_byte(digest,1)*65536+get_byte(digest,2)*256+get_byte(digest,3);
+        IF hash_value>=2147483648 THEN hash_value:=hash_value-4294967296; END IF;
+        noisy:=cardinality(members)+(((hash_value%7)+7)%7)::integer-3;
+        entry:=entry||jsonb_build_object('participant_count',greatest(threshold,noisy));
+      END IF;
+      released:=released||jsonb_build_object(candidate.key,entry);
+    END LOOP;
   END LOOP;
   DELETE FROM hm.public_summary WHERE release=r;
   FOR row_data IN SELECT value FROM jsonb_array_elements(planned) LOOP
@@ -181,7 +231,7 @@ BEGIN
     SELECT r,ARRAY(SELECT jsonb_array_elements_text(row_data->'terms')),state,(released->set_key->>'participant_count')::integer,
       CASE WHEN jsonb_array_length(row_data->'terms')=0 THEN ARRAY(SELECT s FROM (SELECT DISTINCT research_study_id s FROM hm.participant_ordinal WHERE release=r) listed ORDER BY s COLLATE "C")
       ELSE ARRAY(SELECT research_study_id FROM hm.participant_ordinal WHERE release=r AND ordinal=ANY(members) GROUP BY research_study_id HAVING count(*)>=threshold ORDER BY research_study_id COLLATE "C") END,
-      CASE WHEN jsonb_array_length(row_data->'terms')=0 THEN 0 ELSE (SELECT count(*) FROM (SELECT research_study_id FROM hm.participant_ordinal WHERE release=r AND ordinal=ANY(members) GROUP BY research_study_id HAVING count(*)<threshold) small)::integer END,facets;
+      CASE WHEN jsonb_array_length(row_data->'terms')=0 THEN 0 ELSE (SELECT count(*) FROM (SELECT research_study_id FROM hm.participant_ordinal WHERE release=r GROUP BY research_study_id HAVING count(*) FILTER (WHERE ordinal=ANY(members))<threshold) small)::integer END,facets;
   END LOOP;
   IF EXISTS(SELECT FROM hm.public_summary WHERE release=r AND NOT hm.valid_public_facets(facets)) THEN RAISE EXCEPTION 'Published facets violate DDL'; END IF;
   -- Optional raw study labels. The script does not need raw-table access to derive counts.
@@ -208,7 +258,7 @@ BEGIN
   ) q;
   IF before_core IS DISTINCT FROM after_core THEN RAISE EXCEPTION 'Core data changed; rolling back'; END IF;
   fingerprint:=encode(sha256(convert_to(after_core::text,'UTF8')),'hex');
-  payload:=jsonb_build_object('format','synthetic-support-v2','release',r,'core_fingerprint',fingerprint,
+  payload:=jsonb_build_object('format','synthetic-support-v3','release',r,'core_fingerprint',fingerprint,
     'studies',studies,'terms',terms,'closure',closure_data,'availability',availability,'warnings',warnings);
   PERFORM set_config('synthetic.handoff',payload::text,false);
   RAISE NOTICE 'Release %, core unchanged: % participants, % attributes, % events, % release checks. % public rows. Core fingerprint %',r,

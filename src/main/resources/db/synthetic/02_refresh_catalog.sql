@@ -11,7 +11,7 @@ DECLARE
   payload jsonb := nullif(current_setting('synthetic.payload',true),'')::jsonb;
   r text; entry jsonb; old_release jsonb; current_release jsonb;
 BEGIN
-  IF payload IS NULL OR payload->>'format' IS DISTINCT FROM 'synthetic-support-v2' THEN
+  IF payload IS NULL OR payload->>'format' IS DISTINCT FROM 'synthetic-support-v3' THEN
     RAISE EXCEPTION 'First execute the handoff SQL returned by 01_refresh_index.sql';
   END IF;
   r:=payload->>'release';
@@ -24,7 +24,7 @@ BEGIN
   SELECT to_jsonb(t) INTO old_release FROM catalog.release t WHERE release=r FOR UPDATE;
   IF old_release IS NULL THEN
     INSERT INTO catalog.release(release,delta_version,schema_version,kg_version,status,loaded_at)
-      VALUES(r,0,'synthetic-support-v2','synthetic-observed-closure','loading',now());
+      VALUES(r,0,'synthetic-support-v3','synthetic-observed-closure','loading',now());
   END IF;
   FOR entry IN SELECT value FROM jsonb_array_elements(payload->'studies') LOOP
     INSERT INTO catalog.study(release,research_study_id,accession,title,description)
