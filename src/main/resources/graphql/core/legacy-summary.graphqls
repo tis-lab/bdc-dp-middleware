@@ -1,0 +1,4 @@
+extend type Query {
+  """Live class-first summary. Omit filter (or pass null) for unfiltered page load."""
+  summary(filter: SummaryFilterInput, focus: [ID!]): SummaryResponse
+}

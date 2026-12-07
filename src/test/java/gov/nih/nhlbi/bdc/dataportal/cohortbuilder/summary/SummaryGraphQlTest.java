@@ -47,7 +47,7 @@ class SummaryGraphQlTest {
         });
         es.start();
         try(var app=SpringApplication.run(BdcDpCohortBuilderApplication.class,
-                "--server.port=0","--harmonized.enabled=false","--search.enabled=true",
+                "--app.pg.enabled=false", "--server.port=0","--harmonized.enabled=false","--search.enabled=true",
                 "--search.endpoint=http://127.0.0.1:"+es.getAddress().getPort(),"--search.index=participant_1",
                 "--summary.release=integration-test-release","--summary.min-count=1");
             var http=HttpClient.newHttpClient()) {

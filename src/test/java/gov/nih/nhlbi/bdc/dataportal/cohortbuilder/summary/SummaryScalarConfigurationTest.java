@@ -44,8 +44,8 @@ class SummaryScalarConfigurationTest {
         }
     }
 
-    @Test void allSummaryScalarsRejectVariablesAndLiteralsAsOutputOnly() {
-        for (String name : List.of("Count", "Decimal", "TermDictionary")) {
+    @Test void outputOnlyScalarsRejectVariablesAndLiterals() {
+        for (String name : List.of("Count", "TermDictionary")) {
             var coercing = scalar(name);
             assertThatThrownBy(() -> coercing.parseValue("1", context, locale))
                     .isInstanceOf(CoercingParseValueException.class).hasMessageContaining("output-only");
@@ -72,4 +72,50 @@ class SummaryScalarConfigurationTest {
                     .isInstanceOf(CoercingSerializeException.class);
         }
     }
+    @Test void decimalAcceptsNumericVariablesWithoutRounding() {
+        for (Number value : List.of(130, 130L, 130.5, new BigInteger("9007199254740993"),
+                new BigDecimal("130.1234567890123456789"))) {
+            assertThat(scalar("Decimal").parseValue(value, context, locale))
+                    .isEqualTo(new BigDecimal(value.toString()));
+        }
+        for (Object value : List.of("130", true, Map.of(), Double.NaN, Double.POSITIVE_INFINITY)) {
+            assertThatThrownBy(() -> scalar("Decimal").parseValue(value, context, locale))
+                    .isInstanceOf(CoercingParseValueException.class);
+        }
+        assertThatThrownBy(() -> scalar("Decimal").parseLiteral(StringValue.newStringValue("130").build(),
+                CoercedVariables.emptyVariables(), context, locale))
+                .isInstanceOf(CoercingParseLiteralException.class);
+    }
+
+    @Test void graphqlCoercesMeasurementVariablesAndInlineLiterals() {
+        var builder = RuntimeWiring.newRuntimeWiring();
+        new SummaryScalarConfiguration().summaryScalars().configure(builder);
+        builder.type("Query", type -> type.dataFetcher("measurement", env -> {
+            Map<String, Object> filter = env.getArgument("filter");
+            Map<String, Object> measurement = (Map<String, Object>) filter.get("measurement");
+            assertThat(measurement.get("value")).isInstanceOf(BigDecimal.class);
+            return measurement.get("value");
+        }));
+        var types = new graphql.schema.idl.SchemaParser().parse("""
+            scalar Decimal
+            input Measurement { value: Decimal! }
+            input Filter { measurement: Measurement! }
+            type Query { measurement(filter: Filter!): Decimal! }
+            """);
+        var graph = graphql.GraphQL.newGraphQL(new graphql.schema.idl.SchemaGenerator()
+                .makeExecutableSchema(types, builder.build())).build();
+        for (Number value : List.of(130, new BigDecimal("130.125"))) {
+            var result = graph.execute(graphql.ExecutionInput.newExecutionInput()
+                    .query("query($f: Filter!) { measurement(filter: $f) }")
+                    .variables(Map.of("f", Map.of("measurement", Map.of("value", value)))).build());
+            assertThat(result.getErrors()).isEmpty();
+            assertThat((Map<String, Object>) result.getData())
+                    .containsEntry("measurement", new BigDecimal(value.toString()));
+            var inline = graph.execute("{ measurement(filter: {measurement: {value: " + value + "}}) }");
+            assertThat(inline.getErrors()).isEmpty();
+            assertThat((Map<String, Object>) inline.getData())
+                    .containsEntry("measurement", new BigDecimal(value.toString()));
+        }
+    }
+
 }

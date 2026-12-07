@@ -59,13 +59,28 @@ public class SummaryScalarConfiguration {
 
             @Override
             public Object parseValue(@NonNull Object input, @NonNull GraphQLContext context, @NonNull Locale locale) {
-                throw new CoercingParseValueException(name + " is output-only");
+                if (type != BigDecimal.class)
+                    throw new CoercingParseValueException(name + " is output-only");
+                if (input instanceof Number) {
+                    try {
+                        return new BigDecimal(input.toString());
+                    } catch (NumberFormatException ex) {
+                        throw new CoercingParseValueException("Decimal must be a finite number");
+                    }
+                }
+                throw new CoercingParseValueException("Decimal must be a number");
             }
 
             @Override
             public Object parseLiteral(@NonNull Value<?> input, @NonNull CoercedVariables variables,
                                        @NonNull GraphQLContext context, @NonNull Locale locale) {
-                throw new CoercingParseLiteralException(name + " is output-only");
+                if (type != BigDecimal.class)
+                    throw new CoercingParseLiteralException(name + " is output-only");
+                if (input instanceof graphql.language.IntValue integer)
+                    return new BigDecimal(integer.getValue());
+                if (input instanceof graphql.language.FloatValue decimal)
+                    return decimal.getValue();
+                throw new CoercingParseLiteralException("Decimal must be a numeric literal");
             }
         }).build();
     }
