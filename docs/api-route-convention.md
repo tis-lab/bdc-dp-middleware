@@ -19,7 +19,7 @@ Cohort Builder application requests use:
 | `/api` | Data Portal API prefix |
 | `/cb` | Cohort Builder service |
 | `/open` | Operations available without requiring a signed-in user |
-| `/auth` | Reserved for operations requiring verified identity and authorization |
+| `/auth` | DP-Core-authenticated operations |
 | `/query` | GraphQL HTTP endpoint |
 
 GraphQL operations are selected in the request body. They do not have separate HTTP paths. For example, `terms`, `autocomplete`, `summary`, and `search` use `POST /api/cb/open/query`.
@@ -40,7 +40,7 @@ DP-Core must preserve the POST method, GraphQL request body, and content type. T
 | Method | Path | Current behavior |
 |---|---|---|
 | POST | `/api/cb/open/query` | Executes public GraphQL operations |
-| POST | `/api/cb/auth/query` | Returns HTTP 503 with `AUTH_NOT_CONFIGURED`; does not execute GraphQL |
+| POST | `/api/cb/auth/query` | Executes GraphQL after DP-Core authenticates upstream; search uses api_counting |
 | GET | `/cb/graphiql` | Development query console, when enabled |
 | GET | `/actuator/health` | Application health |
 | GET | `/actuator/health/liveness` | OpenShift liveness probe |
@@ -70,37 +70,9 @@ Only data approved for public access should be served through `/open/`.
 
 ## Authenticated route
 
-`POST /api/cb/auth/query` is reserved for future authenticated operations. The current implementation returns:
+`POST /api/cb/auth/query` executes the GraphQL request after DP-Core authenticates and checks it upstream. No RAS object, middleware OIDC setup or permission object is required for this MVP. The search operation selects api_counting from server-controlled context. Client headers or extensions cannot upgrade a public-route request.
 
-```http
-HTTP/1.1 503 Service Unavailable
-Cache-Control: no-store
-Content-Type: application/json
-```
-
-```json
-{
-  "errors": [
-    {
-      "message": "Authenticated GraphQL is unavailable until DP-Core identity verification is configured.",
-      "extensions": {
-        "code": "AUTH_NOT_CONFIGURED"
-      }
-    }
-  ]
-}
-```
-
-This response is returned even when the request contains an `Authorization` header, session cookie, or `X-Authenticated-User` header. These values are not currently verified by the reserved route.
-
-Before enabling authenticated GraphQL, following questions needs to be discussed with DP-Core team:
-
-- How DP-Core conveys identity and how the middleware verifies it.
-- How untrusted clients are prevented from supplying trusted identity headers.
-- How expired or invalid credentials and insufficient permissions are handled.
-- Whether direct access to the service must be restricted to prevent bypassing DP-Core.
-
-We also need to agree on which operations and datasets require authorization.
+DP-Core must control access to this route through the deployment boundary; the middleware does not independently verify a caller who bypasses DP-Core. authorized study-permission handling is a later tier and is not implemented. See `DP_CORE_ACCESS_CONTRACT.md`.
 
 ## Request and response format
 
@@ -129,10 +101,10 @@ The public endpoint is configured in `application.properties`:
 spring.graphql.http.path=/api/cb/open/query
 ```
 
-The authenticated placeholder is mapped separately in:
+The authenticated transport is mapped separately in:
 
 ```text
-src/main/java/gov/nih/nhlbi/bdc/dataportal/cohortbuilder/routing/AuthRouteUnavailableController.java
+src/main/java/gov/nih/nhlbi/bdc/dataportal/cohortbuilder/routing/DpCoreAuthQueryController.java
 ```
 
 Changing `spring.graphql.http.path` does not move that controller's route.
@@ -142,7 +114,7 @@ Changing `spring.graphql.http.path` does not move that controller's route.
 The existing `CohortBuilderRoutingTest` verifies:
 
 - Public GraphQL requests succeed at `/api/cb/open/query`.
-- The authenticated placeholder returns 503 and `AUTH_NOT_CONFIGURED`, with or without supplied credentials.
+- The authenticated transport executes GraphQL without requiring RAS objects or parsing credentials; DP-Core owns authentication.
 - The authenticated response includes `Cache-Control: no-store`.
 - Liveness and readiness paths remain available.
 - GraphiQL targets the public endpoint when enabled.

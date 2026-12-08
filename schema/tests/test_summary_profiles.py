@@ -347,3 +347,17 @@ def test_generator_is_reproducible():
     before = path.read_text()
     subprocess.run([sys.executable, str(SCHEMA_DIR / 'scripts' / 'generate_summary_profiles.py')], check=True)  # noqa: S603
     assert path.read_text() == before
+
+
+@pytest.mark.parametrize('profile,factory', [
+    ('TotalsSummaryResponse', lambda: copy.deepcopy(TOTALS)),
+    ('BreakdownSummaryResponse', breakdown),
+    ('ExactTotalsSummaryResponse', exact_totals),
+    ('ExactBreakdownSummaryResponse', exact_breakdown),
+])
+@pytest.mark.parametrize('records', [{}, {'record_conditions': []}])
+def test_removed_records_slot_is_rejected(validators, profile, factory, records):
+    data = factory()
+    assert validators[profile].is_valid(data)
+    data['records'] = records
+    assert not validators[profile].is_valid(data)

@@ -1,0 +1,17 @@
+# Isolated integration fixture. These credentials are ONLY for this disposable container.
+services:
+  postgres-search-test:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: test_admin
+      POSTGRES_PASSWORD: fixture
+    ports:
+      - "127.0.0.1:${PG_TEST_PORT:-55439}:5432"
+    volumes:
+      - ./src/test/resources/search-postgres:/fixtures:ro
+      - ./src/test/resources/search-postgres/initialize.sh:/docker-entrypoint-initdb.d/initialize.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U test_admin -d postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30

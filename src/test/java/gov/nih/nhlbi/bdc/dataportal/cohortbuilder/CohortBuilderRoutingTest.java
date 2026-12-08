@@ -14,9 +14,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class CohortBuilderRoutingTest {
     @Test
-    void servesPublicQueriesAndKeepsAuthClosedAndProbePathsUnchanged() throws Exception {
+    void servesPublicAndDpCoreQueriesAndKeepsProbePathsUnchanged() throws Exception {
         try (var app = SpringApplication.run(BdcDpCohortBuilderApplication.class,
-                "--server.port=0", "--harmonized.enabled=false", "--search.enabled=false",
+                "--app.pg.enabled=false", "--server.port=0", "--harmonized.enabled=false", "--search.enabled=false",
                 "--spring.graphql.graphiql.enabled=true");
              var client = HttpClient.newHttpClient()) {
             String base = "http://127.0.0.1:"
@@ -38,7 +38,7 @@ class CohortBuilderRoutingTest {
                         .build(), HttpResponse.BodyHandlers.ofString());
                 assertThat(old.statusCode()).as(path).isEqualTo(404);
             }
-            // No supplied header can enable the route before identity verification is implemented.
+            // DP-Core authenticates upstream; this transport does not require RAS objects or token parsing.
             for (boolean withCredentials : new boolean[]{false, true}) {
                 var request = HttpRequest.newBuilder(URI.create(base + "/api/cb/auth/query"))
                         .header("Content-Type", "application/json")
@@ -49,11 +49,11 @@ class CohortBuilderRoutingTest {
                             .header("Cookie", "session=test-only-session");
                 }
                 var unavailable = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
-                assertThat(unavailable.statusCode()).isEqualTo(503);
+                assertThat(unavailable.statusCode()).isEqualTo(200);
                 assertThat(unavailable.headers().firstValue("Cache-Control").orElseThrow()).isEqualTo("no-store");
                 var error = mapper.readTree(unavailable.body());
-                assertThat(error.at("/errors/0/extensions/code").asString()).isEqualTo("AUTH_NOT_CONFIGURED");
-                assertThat(error.has("data")).isFalse();
+                assertThat(error.has("errors")).isFalse();
+                assertThat(error.has("data")).isTrue();
             }
             for (String path : new String[]{"/actuator/health/liveness", "/actuator/health/readiness"}) {
                 var probe = client.send(HttpRequest.newBuilder(URI.create(base + path)).GET().build(),

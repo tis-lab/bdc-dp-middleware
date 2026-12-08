@@ -34,7 +34,7 @@ class AutocompleteGraphQlTest {
         });
         upstream.start();
         try (var app = SpringApplication.run(BdcDpCohortBuilderApplication.class,
-                "--server.port=0", "--spring.profiles.active=", "--harmonized.enabled=false",
+                "--app.pg.enabled=false", "--server.port=0", "--spring.profiles.active=", "--harmonized.enabled=false",
                 "--app.data-location=file:/nonexistent/synthetic/",
                 "--monarch.base-url=http://127.0.0.1:" + upstream.getAddress().getPort())) {
             int port = Objects.requireNonNull(((WebServerApplicationContext) app).getWebServer()).getPort();

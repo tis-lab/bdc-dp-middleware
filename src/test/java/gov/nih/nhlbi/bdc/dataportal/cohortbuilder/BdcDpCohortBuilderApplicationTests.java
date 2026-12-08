@@ -17,7 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "app.pg.enabled=false")
 class BdcDpCohortBuilderApplicationTests {
 
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -67,6 +68,7 @@ class BdcDpCohortBuilderApplicationTests {
     @Test
     void mainStartsTheApplication() {
         assertThatCode(() -> BdcDpCohortBuilderApplication.main(new String[] {
+                "--app.pg.enabled=false",
                 "--spring.main.web-application-type=none",
                 "--spring.main.register-shutdown-hook=false"
         })).doesNotThrowAnyException();

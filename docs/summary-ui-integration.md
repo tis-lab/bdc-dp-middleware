@@ -1,61 +1,104 @@
-# Class-first summary API
+# PostgreSQL search
+## Routes and responsibilities
 
-Both Elasticsearch `summary` and PostgreSQL `search` use the class-first response. The v1 flat-file distribution exposes `summary` only. Filters, routing, release validation and backend selection are unchanged.
+| Call | HTTP route | Search role | Responsibility |
+| --- | --- | --- | --- |
+| Public | `POST /api/cb/open/query` | `api_public` | Read published summaries only |
+| Authenticated | `POST /api/cb/auth/query` | `api_counting` | DP-Core authenticates/checks the caller before forwarding; middleware evaluates the search |
+| authorized | Not implemented | None added | Future DP-Core permission-object processing and study-scoped access |
 
-## UI migration
+Both implemented routes execute the GraphQL `search` operation.
 
-Root `studies` contains matching study totals and optional names. Facets moved from `studies[].conditions` (and other class arrays) to `summary.conditions`. Each facet
-and each recursive value carries its own `studies` contributions. Join these entries by `research_study`; absent contributions are not zeros. Summing study counts gives
-reported study participants, not a distinct-person union across studies. Race values can overlap. The client must keep unfiltered overview counts separately if it needs denominators after filtering.
+## GraphQL example
 
-`terms` is now a CURIE-keyed dictionary. GraphQL exposes it as an output-only `TermDictionary` scalar because GraphQL object fields cannot be dynamic CURIE keys.
-Request `terms` without a sub-selection; access `terms[curie].label` in the UI. The separate `terms(query, limit, offset)` operation is unchanged.
+Send this query and variables to DP-Core, which forwards the same path and body to middleware:
 
 ```graphql
-query GetSummary($filter: SummaryFilterInput, $focus: [ID!]) {
-  summary(filter: $filter, focus: $focus) {
+query Search($filter: SearchFilterInput) {
+  search(filter: $filter) {
     release
+    participant_count
+    count_mode
+    count_status
     min_count
-    filter
-    focus
-    terms
-    studies { research_study name participant_count }
+    suppressed_study_count
+    studies { research_study count_status }
     summary {
-      participants {
-        id summarized_slot
-        studies { research_study participant_count }
-        values { id bin_low bin_high bin_unit studies { research_study participant_count } }
-      }
       demographics {
-        id summarized_slot
-        studies { research_study participant_count }
-        values { id sex race ethnicity studies { research_study participant_count } }
+        id summarized_slot count_status participant_count
+        values { id sex race ethnicity count_status participant_count }
       }
       conditions {
-        id condition_concept
-        studies { research_study participant_count }
-        values {
-          id condition_concept condition_status relationship_to_participant
-          studies { research_study participant_count }
-        }
+        id condition_concept count_status participant_count
+        values { condition_status relationship_to_participant count_status participant_count }
       }
     }
+    terms
+    research_studies { id name }
   }
 }
 ```
 
-For PostgreSQL use `search` in place of the outer `summary` operation (the nested`summary` field remains unchanged). Example variables:
+Public page load: `{"filter":null}`. Public filters permit zero, one or two included concepts joined by AND, and require a matching published row. OR, NOT and demographic/numeric refinements are rejected on `/open`; middleware does not fall back to `api_counting`.
+
+Authenticated refinement example:
 
 ```json
-{"filter":{"condition":{"concept":"MONDO:0005148","selection":"INCLUDE"}}}
+{
+  "filter": {
+    "and": [
+      {"condition": {"concept": "MONDO:0005148"}},
+      {"age": {"gteDays": 14600, "ltDays": 27740}},
+      {"race": ["WHITE", "ASIAN"]},
+      {"ethnicity": ["NOT_HISPANIC_OR_LATINO"]},
+      {"sex": ["FEMALE"]}
+    ]
+  }
+}
 ```
 
-For page load use `{"filter":null}`. EXCLUDE remains explicit ABSENT. AND/OR selection semantics and stable summary IDs are unchanged. Live implementations still support exact condition focus, without KG expansion.
+## Refinement semantics
 
-## Availability and limits
+| Filter | Request | Database behavior |
+| --- | --- | --- |
+| Age | `age: {gteDays: 14600, ltDays: 27740}` | `hm.participant_attribute.age_at_index_days >= 14600 AND ... < 27740` |
+| Race | `race: [WHITE, ASIAN]` | Any recorded element of the participant's race array matches a selected value |
+| Ethnicity | `ethnicity: [NOT_HISPANIC_OR_LATINO]` | Stored scalar ethnicity matches any selected value |
+| Sex | `sex: [MALE, FEMALE]` | Stored sex matches any selected value; this is not gender identity |
 
-- Live backends currently populate participants (index age), demographics and conditions.
-- Procedures, drug exposures and measurements are null/unavailable in live responses; empty supported arrays mean no reportable entries. This migration does not implement temporal or numeric filtering or most-recent-measurement selection.
-- The optional `suppressed_study_count` is omitted by live implementations because the internal aggregate response does not currently carry that count. It is not inferred from visible contributions. The schema permits this omission.
-- Participant-level `records` are not exposed on this public GraphQL API.
-- Flat-file v1 uses the upstream class-first overview and fasting-glucose examples unchanged. The local T2D INCLUDE example retains its illustrative 90/80 study counts and synthetic distributions, transposed into class-first form. Unmatched scenarios continue to return null; contradictory condition inputs still return errors.
+Age requires at least one boundary, uses nonnegative integer days, has an inclusive lower/exclusive upper bound, and rejects reversed or equal bounds. 
+
+Categories are ORed within one list. Combine different filters in an explicit `and` or `or` group. Empty lists and unknown values are rejected. Race arrays do not multiply participant counts. Stored enum names and their pinned OMOP meanings are normalized for comparison without updating database values. Null values do not match; UNKNOWN matches only a recorded UNKNOWN value where that enum permits it.
+
+Allowed values:
+
+- Sex: `MALE`, `FEMALE`, `UNKNOWN`.
+- Ethnicity: `HISPANIC_OR_LATINO`, `NOT_HISPANIC_OR_LATINO`.
+- Race: `AMERICAN_INDIAN_OR_ALASKA_NATIVE`, `ASIAN`, `BLACK_OR_AFRICAN_AMERICAN`, `MIDDLE_EASTERN_OR_NORTH_AFRICAN`, `NATIVE_HAWAIIAN_OR_OTHER_PACIFIC_ISLANDER`, `UNKNOWN`, `WHITE`, `MORE_THAN_ONE_RACE`.
+
+GraphQL coerces a single enum value into a one-item list, but UI clients should send arrays consistently. Each category list permits one to eight entries. Every filter node has exactly one non-null field; maximum 20 leaves and three nested group levels.
+
+## Inclusion, exclusion and measurements
+
+```json
+{"filter":{"not":{"and":[
+  {"condition":{"concept":"MONDO:0005148"}},
+  {"condition":{"concept":"MONDO:0005252"}}
+]}}}
+```
+
+This means NOT(Type 2 Diabetes AND Heart Failure): someone with only Type 2 Diabetes or only Heart Failure remains. `not: {or: [...]}` means neither Type 2 Diabetes nor Heart Failure. A single EXCLUDE means no matching PRESENT record, not an explicit ABSENT record. Inclusion defaults to PRESENT and ONESELF. HISTORICAL and ABSENT require explicit supported status selection.
+
+```json
+{"filter":{"measurement":{"concept":"OMOP:4152194","operator":"GTE","value":130,"unit":"mmHg"}}}
+```
+
+Measurement concept, unit and value must match the same event. Operators are EQ, GT, GTE, LT, LTE and BETWEEN (`upperValue` required for BETWEEN). No unit conversion is inferred. Censored/uncertain measurements are not treated as exact values.
+
+### Rendering suppressed results
+
+`WITHHELD`: show “Count withheld to protect confidentiality.” Do not display zero, infer a count, or retry via another tier to fill the missing number.
+
+`BELOW_MIN_COUNT`: show “Below reporting threshold (possibly zero).”
+
+`REPORTED`: show participant_count as an obfuscated figure. Missing facets are unavailable, not zero. Keep any returned study names and term labels visible.

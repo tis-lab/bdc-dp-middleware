@@ -1,6 +1,46 @@
 extend type Query {
-  """Synthetic-data PostgreSQL experiment. Same response contract as summary.
-  Exact condition matching; EXCLUDE means explicit ABSENT.
-  """
-  search(filter: SummaryFilterInput, focus: [ID!]): SummaryResponse
+  """Synthetic PostgreSQL search. Open route reads published rows; DP-Core authenticates /auth calls upstream."""
+  search(filter: SearchFilterInput, focus: [ID!]): SummaryResponse
 }
+"""Exactly one non-null field per node. Maximum 20 leaves and 3 group levels. Only release-scoped hm.term_closure expansion."""
+input SearchFilterInput {
+  and: [SearchFilterInput!]
+  or: [SearchFilterInput!]
+  not: SearchFilterInput
+  condition: SearchConditionInput
+  event: SearchEventInput
+  measurement: SearchMeasurementInput
+  age: SearchAgeInput
+  sex: [SearchSex!]
+  race: [SearchRace!]
+  ethnicity: [SearchEthnicity!]
+}
+input SearchConditionInput {
+  concept: ID!
+  selection: SearchSelection = INCLUDE
+  status: SearchStatus = PRESENT
+  relationship: SummaryConditionRelationship = ONESELF
+}
+input SearchEventInput {
+  sourceClass: SearchClass!
+  concept: ID!
+  selection: SearchSelection = INCLUDE
+}
+input SearchMeasurementInput {
+  concept: ID!
+  operator: SearchNumericOperator!
+  value: Decimal!
+  upperValue: Decimal
+  unit: String!
+}
+"""Index age from hm.participant_attribute.age_at_index_days. Lower bound inclusive, upper exclusive. At least one bound is required; no baseline fallback."""
+input SearchAgeInput { gteDays: Int ltDays: Int }
+enum SearchSelection { INCLUDE EXCLUDE }
+enum SearchStatus { PRESENT ABSENT HISTORICAL UNKNOWN }
+enum SearchClass { Condition Procedure DrugExposure MeasurementObservation }
+enum SearchSex { MALE FEMALE UNKNOWN }
+enum SearchNumericOperator { EQ GT GTE LT LTE BETWEEN }
+
+"""Values match the pinned BDC-HM RaceEnum. A participant matches any selected recorded race."""
+enum SearchRace { AMERICAN_INDIAN_OR_ALASKA_NATIVE ASIAN BLACK_OR_AFRICAN_AMERICAN MIDDLE_EASTERN_OR_NORTH_AFRICAN NATIVE_HAWAIIAN_OR_OTHER_PACIFIC_ISLANDER UNKNOWN WHITE MORE_THAN_ONE_RACE }
+enum SearchEthnicity { HISPANIC_OR_LATINO NOT_HISPANIC_OR_LATINO }

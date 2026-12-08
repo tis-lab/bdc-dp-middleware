@@ -1,176 +1,203 @@
 package gov.nih.nhlbi.bdc.dataportal.cohortbuilder.postgres;
 
-import java.math.*;
 import java.sql.*;
 import java.util.*;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import javax.sql.DataSource;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import gov.nih.nhlbi.bdc.dataportal.cohortbuilder.shared.ApiException;
+import gov.nih.nhlbi.bdc.dataportal.cohortbuilder.summary.SummaryModels.SummaryTerm;
 import static gov.nih.nhlbi.bdc.dataportal.cohortbuilder.shared.ApiException.Code.*;
-import static gov.nih.nhlbi.bdc.dataportal.cohortbuilder.summary.SummaryRows.*;
-import gov.nih.nhlbi.bdc.dataportal.cohortbuilder.summary.SummaryModels;
-import gov.nih.nhlbi.bdc.dataportal.cohortbuilder.summary.ClassFirstSummary;
 
+/** Read-only synthetic search. Never falls back across database roles or data backends. */
 @Service
-@EnableConfigurationProperties(PostgresProperties.class)
+@ConditionalOnProperty(prefix="app.pg",name="enabled",havingValue="true")
 public class PostgresSearchService {
-    private final PostgresProperties config;
-    private static final List<String> CHECKS = List.of("participant_count", "null_status", "relationship_unmapped",
-            "demography_conflict", "baseline_coverage", "unit_inconsistent", "unit_missing",
-            "quantity_value_conflict", "enum_value_invalid");
-    private static final Set<String> RACES = Set.of("AMERICAN_INDIAN_OR_ALASKA_NATIVE", "ASIAN", "BLACK_OR_AFRICAN_AMERICAN",
-            "MIDDLE_EASTERN_OR_NORTH_AFRICAN", "NATIVE_HAWAIIAN_OR_OTHER_PACIFIC_ISLANDER", "UNKNOWN", "WHITE", "MORE_THAN_ONE_RACE");
-    public PostgresSearchService(PostgresProperties config) { this.config = config; }
-
-    public SummaryModels.SummaryResponse search(Map<String,Object> filter, List<String> requestedFocus) {
-        var selection = PostgresFilter.compile(filter);
-        var focus = PostgresFilter.focus(requestedFocus);
-        if (!config.enabled()) throw new ApiException(UPSTREAM_UNAVAILABLE, "PostgreSQL search is disabled.");
-        var connectionProperties = new Properties();
-        connectionProperties.setProperty("user", config.username());
-        connectionProperties.setProperty("password", config.password());
-        connectionProperties.setProperty("connectTimeout", "5");
-        connectionProperties.setProperty("socketTimeout", String.valueOf(config.queryTimeoutSeconds() + 5));
-        try (Connection connection = DriverManager.getConnection(config.url(), connectionProperties)) {
-            connection.setReadOnly(true);
-            connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            connection.setAutoCommit(false);
-            try {
-                checkRelease(connection);
-                SummaryResponse response = aggregate(connection, selection, focus);
-                connection.commit();
-                return ClassFirstSummary.from(response);
-            } catch (SQLException | RuntimeException failure) {
-                try { connection.rollback(); } catch (SQLException rollback) { failure.addSuppressed(rollback); }
-                throw failure;
+    private final DataSource published, counting, metadata;
+    private final SearchSettings settings;
+    private final JsonMapper json=JsonMapper.builder().build();
+    private static final List<String> CHECKS=List.of("participant_count","null_status","relationship_unmapped",
+        "demography_conflict","baseline_coverage","unit_inconsistent","unit_missing","quantity_value_conflict","enum_value_invalid","public_facets","overview_row");
+    public PostgresSearchService(@Qualifier("publicDataSource") DataSource published,
+        @Qualifier("countingDataSource") DataSource counting,@Qualifier("metadataPublicDataSource") DataSource metadata,SearchSettings settings) {
+        settings.validateEnabledSearch();
+        this.published=published;this.counting=counting;this.metadata=metadata;this.settings=settings;
+    }
+    public Map<String,Object> search(Map<String,Object> input,List<String> requestedFocus,boolean countingRoute) {
+        final boolean liveRoute = countingRoute && input != null;
+        var filter=SearchFilter.compile(input);var focus=SearchFilter.focus(requestedFocus);
+        if(!countingRoute&&filter.publicTerms()==null)throw new ApiException(BAD_USER_INPUT,"Open search supports only zero, one or two included terms joined by AND; use the DP-Core authenticated route for refinement");
+        Map<String,Object> response=transaction(liveRoute?counting:published,liveRoute?"api_counting":"api_public",c->
+                liveRoute?live(c,filter,focus):published(c,filter,focus));
+        enrich(response,filter.concepts(),focus,filter.classes());
+        return normalizeResponse(response);
+    }
+    @SuppressWarnings("unchecked") private static Map<String,Object> normalizeResponse(Map<String,Object> response) { return (Map<String,Object>) normalize(response, ""); }
+    private static Object normalize(Object value,String field) {
+        if(value instanceof Map<?,?> map){Map<String,Object> result=new LinkedHashMap<>();map.forEach((k,v)->result.put(k.toString(),normalize(v,k.toString())));return result;}
+        if(value instanceof List<?> list)return list.stream().map(v->normalize(v,field)).toList();
+        if(value instanceof Number n && (field.endsWith("_count")||field.equals("min_count")))return new java.math.BigDecimal(n.toString()).toBigIntegerExact();
+        if(value instanceof Number n && (field.equals("bin_low")||field.equals("bin_high")))return new java.math.BigDecimal(n.toString());
+        return value;
+    }
+    private Map<String,Object> base(List<String> focus) {
+        Map<String,Object> response=new LinkedHashMap<>();
+        response.put("release",settings.release());response.put("focus",focus);response.put("filter",List.of());
+        response.put("min_count",DemoDisclosure.MIN_COUNT);response.put("terms",Map.of());response.put("relations",List.of());
+        response.put("research_studies",List.of());response.put("studies",List.of());response.put("summary",Map.of());return response;
+    }
+    private Map<String,Object> published(Connection c,SearchFilter.Compiled filter,List<String> focus)throws SQLException {
+        Map<String,Object> response=base(focus);boolean[] found={false};
+        Array terms=c.createArrayOf("text",filter.publicTerms().toArray(String[]::new));
+        try {
+            rows(c,"SELECT total_status,total_count,listed_studies,suppressed_study_count,facets::text FROM hm.public_summary WHERE release=? AND filter_terms=?",
+                List.of(settings.release(),terms),r->{
+                    found[0]=true;response.put("count_mode","OBFUSCATED");response.put("count_status",r.getString(1));
+                    Object n=r.getObject(2);if(n!=null)response.put("participant_count",n);
+                    response.put("studies",strings(r.getArray(3)).stream().map(id->Map.of("research_study",id,"count_status","LISTED")).toList());
+                    response.put("suppressed_study_count",r.getInt(4));
+                    try {
+                        Map<String,Object> facets=json.readValue(r.getString(5),new TypeReference<>(){});
+                        validatePublic(facets,0);
+                        // The stored age field is labeled index age while sourced from baseline age.
+                        // Do not silently export that semantic mismatch. Index-age refinement uses the DDL field on /auth; published bins are not reinterpreted.
+                        facets.remove("participants");response.put("summary",facets);
+                    } catch(java.io.IOException e){throw invalid("Invalid published facets JSON");}
+                });
+        } finally {terms.free();}
+        if(!found[0])throw unavailable("No published summary exists for this release/filter; no live fallback is permitted");
+        return response;
+    }
+    private static final Set<String> PUBLIC_KEYS=Set.of("participants","demographics","conditions","procedures","drug_exposures","measurements",
+        "id","summarized_slot","participant_count","count_mode","count_status","sex","race","ethnicity","bin_low","bin_high","bin_unit",
+        "condition_concept","condition_status","relationship_to_participant","procedure_concept","procedure_status","drug_concept","observation_type","values");
+    private static void validatePublic(Object value,int depth) {
+        if(depth>8)throw invalid("Published facets exceed nesting limit");
+        if(value instanceof Map<?,?> map) {
+            for(var key:map.keySet())if(!(key instanceof String)||!PUBLIC_KEYS.contains(key))throw invalid("Unsupported field in published summary");
+            if(map.containsKey("count_status")) {
+                String state=String.valueOf(map.get("count_status"));
+                if(!Set.of("REPORTED","BELOW_MIN_COUNT","WITHHELD").contains(state)||!"OBFUSCATED".equals(map.get("count_mode")))throw invalid("Invalid public count disclosure");
+                if(state.equals("REPORTED") == (map.get("participant_count") == null))throw invalid("Published count/status mismatch");
             }
-        } catch (SQLException failure) {
-            // Never return SQL, connection URLs, credentials or participant data to clients.
-            boolean timeout = failure instanceof SQLTimeoutException || "57014".equals(failure.getSQLState());
-            throw new ApiException(timeout ? UPSTREAM_TIMEOUT : UPSTREAM_UNAVAILABLE,
-                    timeout ? "PostgreSQL search timed out." : "PostgreSQL search could not complete; check connection, grants and schema readiness.");
+            for(Object child:map.values())validatePublic(child,depth+1);
+        }else if(value instanceof List<?> list)for(Object child:list)validatePublic(child,depth+1);
+    }
+    private Map<String,Object> live(Connection c,SearchFilter.Compiled filter,List<String> focus)throws SQLException {
+        Set<String> passed=new HashSet<>();
+        rows(c,"SELECT check_name,passed FROM hm.release_check WHERE release=?",List.of(settings.release()),r->{
+            if(!r.getBoolean(2))throw unavailable("Release has failed validation checks");passed.add(r.getString(1));});
+        if(!passed.containsAll(CHECKS))throw unavailable("Release validation is incomplete");
+        String cohort="WITH selected AS (SELECT p.release,p.ordinal,p.research_study_id FROM hm.participant_ordinal p WHERE p.release=? AND "+filter.sql()+") ";
+        List<Object> params=new ArrayList<>();params.add(settings.release());params.addAll(filter.parameters());
+        BitSet all=new BitSet();Map<String,BitSet> studies=new TreeMap<>();
+        rows(c,cohort+"SELECT ordinal,research_study_id FROM selected ORDER BY ordinal LIMIT "+(settings.maxParticipants()+1),params,r->{
+            int ordinal=r.getInt(1); if(ordinal<0||ordinal>10000000)throw invalid("Synthetic ordinal exceeds supported bound");
+            all.set(ordinal);studies.computeIfAbsent(r.getString(2),id->new BitSet()).set(ordinal);
+            if(all.cardinality()>settings.maxParticipants())throw invalid("Synthetic cohort exceeds configured participant limit");
+        });
+        List<Cell> cells=new ArrayList<>();
+        for(String slot:List.of("sex","race","ethnicity")) {
+            String expression=SearchEnums.expression(slot,slot.equals("race")?"v.value":"a."+slot);
+            String lateral=slot.equals("race")?" CROSS JOIN LATERAL unnest(a.race) v(value) ":" ";
+            BitSet recorded=new BitSet();List<Cell> values=new ArrayList<>();
+            rows(c,cohort+"SELECT "+expression+" AS value,array_agg(DISTINCT s.ordinal ORDER BY s.ordinal) members FROM selected s JOIN hm.participant_attribute a ON a.release=s.release AND a.ordinal=s.ordinal"+lateral+
+                "WHERE "+expression+" IS NOT NULL GROUP BY "+expression+" ORDER BY value",params,r->{
+                    String value=r.getString(1);BitSet members=members(r.getArray(2));recorded.or(members);
+                    Map<String,Object> fields=new LinkedHashMap<>();fields.put("summarized_slot",slot);fields.put(slot,slot.equals("race")?List.of(value):value);
+                    values.add(new Cell("demographics",id("demography",slot,value),fields,members,List.of()));
+                });
+            if(!values.isEmpty())cells.add(new Cell("demographics",id("demography",slot),Map.of("summarized_slot",slot),recorded,values));
         }
-    }
-    private void checkRelease(Connection connection) throws SQLException {
-        Set<String> passed = new HashSet<>();
-        rows(connection, "SELECT check_name, passed FROM hm.release_check WHERE release=?", List.of(config.release()), r -> {
-            if (!r.getBoolean("passed")) throw new ApiException(UPSTREAM_UNAVAILABLE, "PostgreSQL release has failed validation checks.");
-            passed.add(r.getString("check_name"));
-        });
-        if (!passed.containsAll(CHECKS)) throw new ApiException(UPSTREAM_UNAVAILABLE, "PostgreSQL release validation is incomplete.");
-    }
-    private SummaryResponse aggregate(Connection c, PostgresFilter.Compiled filter, List<String> focus) throws SQLException {
-        String cohort = "WITH selected AS (SELECT p.release,p.ordinal,p.research_study_id FROM hm.participant_ordinal p WHERE p.release=? AND " + filter.sql() + ") ";
-        List<Object> args = new ArrayList<>(); args.add(config.release()); args.addAll(filter.parameters());
-        Map<String,Study> studies = new TreeMap<>();
-        rows(c, cohort + "SELECT research_study_id, count(*) AS n FROM selected GROUP BY research_study_id ORDER BY research_study_id", args, r -> {
-            BigInteger n = count(r, "n");
-            String id = r.getString("research_study_id");
-            if (id == null || id.isBlank()) throw invalid("Missing study ID.");
-            if (visible(n)) studies.put(id, new Study(id, n));
-        });
-        String focused = focus.isEmpty() ? "" : " AND e.concept IN (" + String.join(",", Collections.nCopies(focus.size(), "?")) + ")";
-        List<Object> conditionArgs = new ArrayList<>(args); conditionArgs.addAll(focus);
-        rows(c, cohort + "SELECT s.research_study_id,e.concept,e.relationship,e.status, grouping(e.status) AS root, count(DISTINCT s.ordinal) AS n "
-                + "FROM selected s JOIN hm.event e ON e.release=s.release AND e.ordinal=s.ordinal WHERE e.source_class='Condition'" + focused
-                + " GROUP BY GROUPING SETS ((s.research_study_id,e.concept),(s.research_study_id,e.concept,e.relationship,e.status))"
-                + " ORDER BY s.research_study_id,e.concept,root DESC,e.relationship,e.status", conditionArgs, r -> {
-            Study study = studies.get(r.getString("research_study_id")); if (study == null) return;
-            String concept = r.getString("concept");
-            if (concept == null || concept.isBlank()) throw invalid("Condition concept is missing.");
-            BigInteger n = bounded(count(r,"n"),study.total);
-            if (r.getInt("root") == 1) { if (visible(n)) study.conditions.put(concept, new Condition(concept,n)); return; }
-            String relation = r.getString("relationship"), status = r.getString("status");
-            if (relation == null || !PostgresFilter.RELATIONS.contains(relation) || status == null || !Set.of("PRESENT","ABSENT","UNKNOWN","HISTORICAL").contains(status))
-                throw invalid("Condition status or relationship is missing or invalid.");
-            Condition parent = study.conditions.get(concept);
-            if (parent != null && visible(n)) parent.values.add(new ConditionSummary(PostgresFilter.id("condition",concept,relation,status), concept,status,relation,n,null,List.of()));
-        });
-        for (String slot : List.of("sex", "race", "ethnicity")) {
-            String values = slot.equals("race") ? "unnest(a.race)" : "unnest(ARRAY[a."+slot+"])";
-            rows(c, cohort + "SELECT s.research_study_id,v.value,grouping(v.value) AS root,count(DISTINCT s.ordinal) AS n "
-                    + "FROM selected s JOIN hm.participant_attribute a ON a.release=s.release AND a.ordinal=s.ordinal "
-                    + "CROSS JOIN LATERAL " + values + " AS v(value) WHERE v.value IS NOT NULL "
-                    + "GROUP BY GROUPING SETS ((s.research_study_id),(s.research_study_id,v.value)) ORDER BY s.research_study_id,root DESC,v.value", args, r -> {
-                Study study=studies.get(r.getString("research_study_id")); if (study==null) return;
-                BigInteger n=bounded(count(r,"n"),study.total);
-                if (r.getInt("root")==1) { if (visible(n)) study.demographics.put(slot,new Demography(slot,n)); return; }
-                String value=r.getString("value");
-                Set<String> allowed=switch(slot) {
-                    case "sex" -> Set.of("MALE","FEMALE","UNKNOWN");
-                    case "ethnicity" -> Set.of("HISPANIC_OR_LATINO","NOT_HISPANIC_OR_LATINO");
-                    default -> RACES;
-                };
-                if (!allowed.contains(value)) throw invalid("Invalid demographic enum value.");
-                Demography parent=study.demographics.get(slot);
-                if(parent!=null && visible(n)) parent.values.add(new DemographySummary(PostgresFilter.id("demography",slot,value),slot,n,null,
-                        slot.equals("sex")?value:null,slot.equals("race")?List.of(value):List.of(),slot.equals("ethnicity")?value:null,List.of()));
-            });
-        }
-        // Match the current summary contract's INDEX age semantics, never substitute baseline age.
-        rows(c, cohort + "SELECT s.research_study_id,count(a.age_at_index_days) AS n,"
-                + "count(*) FILTER (WHERE a.age_at_index_days<0) AS invalid,"
-                + "count(*) FILTER (WHERE a.age_at_index_days>=16437 AND a.age_at_index_days<20089) AS b0,"
-                + "count(*) FILTER (WHERE a.age_at_index_days>=20089 AND a.age_at_index_days<23742) AS b1,"
-                + "count(*) FILTER (WHERE a.age_at_index_days>=23742 AND a.age_at_index_days<29220) AS b2 "
-                + "FROM selected s LEFT JOIN hm.participant_attribute a ON a.release=s.release AND a.ordinal=s.ordinal GROUP BY s.research_study_id",args,r -> {
-            Study study=studies.get(r.getString("research_study_id")); if(study==null) return;
-            if(r.getLong("invalid")!=0) throw invalid("Negative index age.");
-            BigInteger n=bounded(count(r,"n"),study.total); if(!visible(n)) return;
-            int[][] bands={{45,55},{55,65},{65,80}}; List<ParticipantSummary> bins=new ArrayList<>();
-            for(int i=0;i<bands.length;i++) {
-                BigInteger value=bounded(count(r,"b"+i),n); if(!visible(value)) continue;
-                int low=bands[i][0],high=bands[i][1];
-                bins.add(new ParticipantSummary(PostgresFilter.id("participant","age_at_index",low+"-"+high,"a"),"age_at_index",value,null,
-                        BigDecimal.valueOf(low),BigDecimal.valueOf(high),"a",List.of()));
-            }
-            study.ages.add(new ParticipantSummary(PostgresFilter.id("participant","age_at_index"),"age_at_index",n,null,null,null,null,bins));
-        });
-        Set<String> terms=new TreeSet<>(focus);
-        studies.values().forEach(s -> terms.addAll(s.conditions.keySet()));
-        return new SummaryResponse(config.release(),focus,filter.requiredIds(),BigInteger.valueOf(config.minCount()),
-                terms.stream().map(t -> new SummaryTerm(t,null,null,List.of())).toList(),List.of(),List.of(),
-                studies.values().stream().map(Study::response).toList());
-    }
-    @FunctionalInterface private interface Row { void accept(ResultSet result) throws SQLException; }
-    private void rows(Connection c,String sql,List<Object> args,Row row) throws SQLException {
-        try(PreparedStatement statement=c.prepareStatement(sql+" LIMIT "+(config.maxAggregateRows()+1))) {
-            statement.setQueryTimeout(config.queryTimeoutSeconds());
-            for(int i=0;i<args.size();i++) statement.setObject(i+1,args.get(i));
-            try(ResultSet result=statement.executeQuery()) {
-                int n=0;
-                while(result.next()) {
-                    if(++n>config.maxAggregateRows()) throw invalid("Aggregate result exceeds configured limit; narrow the query.");
-                    row.accept(result);
+        String focusSql=focus.isEmpty()?"":" AND e.concept IN ("+String.join(",",Collections.nCopies(focus.size(),"?"))+")";
+        List<Object> args=new ArrayList<>(params);args.addAll(focus);
+        Map<String,Cell> roots=new LinkedHashMap<>();int[] facetRows={0};
+        rows(c,cohort+"SELECT e.source_class,e.concept,e.status,"+SearchEnums.expression("relationship","e.relationship")+" AS relationship,array_agg(DISTINCT s.ordinal ORDER BY s.ordinal) members "
+            +"FROM selected s JOIN hm.event e ON e.release=s.release AND e.ordinal=s.ordinal WHERE e.concept<>'N/A' AND e.source_class IN ('Condition','Procedure','DrugExposure','MeasurementObservation')"+focusSql
+            +" GROUP BY e.source_class,e.concept,e.status,"+SearchEnums.expression("relationship","e.relationship")+" ORDER BY e.source_class,e.concept,e.status,relationship LIMIT "+(settings.maxCells()+1),args,r->{
+                if(++facetRows[0]>settings.maxCells())throw invalid("Synthetic facet limit exceeded; narrow the query");
+                String cls=r.getString(1),concept=r.getString(2),status=r.getString(3),relationship=r.getString(4);
+                String facet=switch(cls){case "Condition"->"conditions";case "Procedure"->"procedures";case "DrugExposure"->"drug_exposures";default->"measurements";};
+                String field=switch(cls){case "Condition"->"condition_concept";case "Procedure"->"procedure_concept";case "DrugExposure"->"drug_concept";default->"observation_type";};
+                BitSet members=members(r.getArray(5));String key=cls+"|"+concept;
+                Cell root=roots.computeIfAbsent(key,k->new Cell(facet,id(cls,concept),Map.of(field,concept),new BitSet(),new ArrayList<>()));
+                root.members.or(members);
+                if(cls.equals("Condition")||cls.equals("Procedure")) {
+                    Map<String,Object> fields=new LinkedHashMap<>();fields.put(field,concept);fields.put(cls.equals("Condition")?"condition_status":"procedure_status",status);
+                    if(cls.equals("Condition"))fields.put("relationship_to_participant",relationship);
+                    root.children.add(new Cell(facet,id(cls,concept,status,relationship),fields,members,List.of()));
                 }
+                if(roots.size()+roots.values().stream().mapToInt(v->v.children.size()).sum()>settings.maxCells())throw invalid("Synthetic facet limit exceeded; narrow the query");
+            });
+        cells.addAll(roots.values());
+        List<BitSet> populations=new ArrayList<>();populations.add(all);
+        for(Cell cell:cells){populations.add(cell.members);cell.children.forEach(v->populations.add(v.members));}
+        var released=new DemoDisclosure(settings.release(),settings.noiseKey()).release(populations);
+        Map<String,Object> response=base(focus);response.putAll(released.get(all));
+        response.put("studies",studies.entrySet().stream().filter(e->e.getValue().cardinality()>=DemoDisclosure.MIN_COUNT)
+            .map(e->Map.of("research_study",e.getKey(),"count_status","LISTED")).toList());
+        response.put("suppressed_study_count",studies.values().stream().filter(v->v.cardinality()<DemoDisclosure.MIN_COUNT).count());
+        Map<String,List<Map<String,Object>>> facets=new LinkedHashMap<>();
+        if("REPORTED".equals(response.get("count_status")))for(Cell cell:cells)facets.computeIfAbsent(cell.facet,k->new ArrayList<>()).add(cell.render(released));
+        response.put("summary",facets);return response;
+    }
+    @SuppressWarnings("unchecked") private void enrich(Map<String,Object> response,Set<String> filterConcepts,List<String> focus,Map<String,String> expectedClasses) {
+        Set<String> concepts=new TreeSet<>(filterConcepts);concepts.addAll(focus);collectConcepts(response.get("summary"),concepts);
+        transaction(metadata,"api_public",c->{
+            boolean[] found={false};rows(c,"SELECT release FROM catalog.release WHERE release=?",List.of(settings.release()),r->found[0]=true);
+            if(!found[0])throw unavailable("Configured release is missing from metadata");
+            // Synthetic mode deliberately does not represent loading metadata as a governed active release.
+            Map<String,SummaryTerm> terms=new TreeMap<>();
+            for(String curie:concepts)terms.put(curie,new SummaryTerm(curie,null,null,List.of()));
+            if(!concepts.isEmpty()) {
+                Array values=c.createArrayOf("text",concepts.toArray(String[]::new));
+                try{rows(c,"SELECT curie,label,ontology,bdchm_class FROM catalog.term WHERE release=? AND curie=ANY(?)",List.of(settings.release(),values),r->{
+                    String expected=expectedClasses.get(r.getString(1));if(expected!=null&&!expected.equals(r.getString(4)))throw new ApiException(BAD_USER_INPUT,"Concept class does not match the catalog");
+                    terms.put(r.getString(1),new SummaryTerm(r.getString(1),r.getString(2),r.getString(3),List.of()));});}finally{values.free();}
             }
-        }
+            response.put("terms",terms);
+            List<Map<String,Object>> listed=(List<Map<String,Object>>)response.get("studies");
+            List<Map<String,Object>> descriptions=new ArrayList<>();
+            if(!listed.isEmpty()) {
+                Array ids=c.createArrayOf("text",listed.stream().map(s->s.get("research_study")).toArray());
+                try{rows(c,"SELECT research_study_id,title FROM catalog.study WHERE release=? AND research_study_id=ANY(?) ORDER BY research_study_id",List.of(settings.release(),ids),r->{
+                    Map<String,Object> study=new LinkedHashMap<>();study.put("id",r.getString(1));if(r.getString(2)!=null)study.put("name",r.getString(2));study.put("principal_investigator",List.of());descriptions.add(study);
+                });}finally{ids.free();}
+            }
+            response.put("research_studies",descriptions);return null;
+        });
     }
-    private boolean visible(BigInteger n) { return n.compareTo(BigInteger.valueOf(config.minCount()))>=0; }
-    private static BigInteger count(ResultSet r,String column) throws SQLException {
-        BigDecimal value=r.getBigDecimal(column);
-        if(value==null || value.signum()<0) throw invalid("Invalid aggregate count.");
-        return value.toBigIntegerExact();
+    private static void collectConcepts(Object v,Set<String> into) {
+        if(v instanceof Map<?,?> m){for(String field:List.of("condition_concept","procedure_concept","drug_concept","observation_type"))if(m.get(field) instanceof String s)into.add(s);m.values().forEach(child->collectConcepts(child,into));}
+        else if(v instanceof List<?> l)l.forEach(child->collectConcepts(child,into));
     }
-    private static BigInteger bounded(BigInteger n,BigInteger parent) {
-        if(n.compareTo(parent)>0) throw invalid("Aggregate exceeds its parent."); return n;
+    private static List<String> strings(Array a)throws SQLException {try{return Arrays.asList((String[])a.getArray());}finally{a.free();}}
+    private static BitSet members(Array a)throws SQLException {
+        BitSet result=new BitSet();try{for(Object v:(Object[])a.getArray()){int n=((Number)v).intValue();if(n<0||n>10000000)throw invalid("Invalid ordinal");result.set(n);}}finally{a.free();}return result;
     }
-    private static ApiException invalid(String message) { return new ApiException(UPSTREAM_INVALID_RESPONSE,message); }
-    private static final class Condition {
-        final String concept; final BigInteger count; final List<ConditionSummary> values=new ArrayList<>();
-        Condition(String concept,BigInteger count){this.concept=concept;this.count=count;}
-        ConditionSummary response(){return new ConditionSummary(PostgresFilter.id("condition",concept),concept,null,null,count,null,values);}
+    private static String id(String... parts){return "urn:bdc:summary:"+UUID.nameUUIDFromBytes(String.join("|",Arrays.stream(parts).map(s->s==null?"":s).toList()).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+    private record Cell(String facet,String id,Map<String,Object> fields,BitSet members,List<Cell> children) {
+        Map<String,Object> render(Map<BitSet,Map<String,Object>> released){Map<String,Object> result=new LinkedHashMap<>(fields);result.values().removeIf(Objects::isNull);result.put("id",id);result.putAll(released.get(members));
+            if(!children.isEmpty())result.put("values",children.stream().map(c->c.render(released)).toList());return result;}
     }
-    private static final class Demography {
-        final String slot; final BigInteger count; final List<DemographySummary> values=new ArrayList<>();
-        Demography(String slot,BigInteger count){this.slot=slot;this.count=count;}
-        DemographySummary response(){return new DemographySummary(PostgresFilter.id("demography",slot),slot,count,null,null,List.of(),null,values);}
+    @FunctionalInterface private interface Row {void accept(ResultSet row)throws SQLException;}
+    @FunctionalInterface private interface Work<T>{T run(Connection c)throws SQLException;}
+    private void rows(Connection c,String sql,List<Object> args,Row consumer)throws SQLException {
+        try(PreparedStatement q=c.prepareStatement(sql)){q.setQueryTimeout(30);for(int i=0;i<args.size();i++)q.setObject(i+1,args.get(i));
+            try(ResultSet r=q.executeQuery()){while(r.next())consumer.accept(r);}}
     }
-    private static final class Study {
-        final String id; final BigInteger total; final Map<String,Condition> conditions=new TreeMap<>();
-        final Map<String,Demography> demographics=new LinkedHashMap<>(); final List<ParticipantSummary> ages=new ArrayList<>();
-        Study(String id,BigInteger total){this.id=id;this.total=total;}
-        StudySummary response(){return new StudySummary(id,total,ages,demographics.values().stream().map(Demography::response).toList(),
-                conditions.values().stream().map(Condition::response).toList(),List.of(),List.of(),List.of());}
+    private <T>T transaction(DataSource ds,String role,Work<T> work) {
+        try(Connection c=ds.getConnection()) {
+            c.setReadOnly(true);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
+            try {
+                try(Statement s=c.createStatement()){s.execute("SET LOCAL ROLE "+role);s.execute("SET LOCAL statement_timeout = '"+(role.equals("api_public")?2:30)+"s'");}
+                T result=work.run(c);c.commit();return result;
+            }catch(SQLException|RuntimeException e){try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;}
+        }catch(SQLException e){throw new ApiException("57014".equals(e.getSQLState())?UPSTREAM_TIMEOUT:UPSTREAM_UNAVAILABLE,"PostgreSQL search failed; check connectivity, grants and release readiness");}
     }
+    private static ApiException invalid(String s){return new ApiException(UPSTREAM_INVALID_RESPONSE,s);}
+    private static ApiException unavailable(String s){return new ApiException(UPSTREAM_UNAVAILABLE,s);}
 }
