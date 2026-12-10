@@ -14,34 +14,35 @@ Both implemented routes execute the GraphQL `search` operation.
 Send this query and variables to DP-Core, which forwards the same path and body to middleware:
 
 ```graphql
-query Search($filter: SearchFilterInput) {
-  search(filter: $filter) {
-    release
-    participant_count
-    count_mode
-    count_status
-    min_count
-    suppressed_study_count
-    studies { research_study count_status }
-    summary {
-      demographics {
-        id summarized_slot count_status participant_count
-        values { id sex race ethnicity count_status participant_count }
-      }
-      conditions {
-        id condition_concept count_status participant_count
-        values { condition_status relationship_to_participant count_status participant_count }
-      }
+query Search($filter: SearchFilterInput, $focus: [ID!]) {
+    search(filter: $filter, focus: $focus) {
+        release
+        focus
+        participant_count
+        count_mode
+        count_status
+        min_count
+        suppressed_study_count
+        studies { research_study count_status }
+        summary {
+            demographics {
+                id summarized_slot count_status participant_count
+                values { id sex race ethnicity count_status participant_count }
+            }
+            conditions {
+                id condition_concept count_status participant_count
+                values { condition_status relationship_to_participant count_status participant_count }
+            }
+        }
+        terms
+        research_studies { id name }
     }
-    terms
-    research_studies { id name }
-  }
 }
 ```
 
-Public page load: `{"filter":null}`. Public filters permit zero, one or two included concepts joined by AND, and require a matching published row. OR, NOT and demographic/numeric refinements are rejected on `/open`; middleware does not fall back to `api_counting`.
+Public page load: `{"filter":null,"focus":null}`. Public filters permit zero, one or two included concepts joined by AND, and require a matching published row. OR, NOT and demographic/numeric refinements are rejected on `/open`; middleware does not fall back to `api_counting`.
 
-Authenticated refinement example:
+Authenticated refinement example, describing two concepts within the filtered population:
 
 ```json
 {
@@ -53,7 +54,8 @@ Authenticated refinement example:
       {"ethnicity": ["NOT_HISPANIC_OR_LATINO"]},
       {"sex": ["FEMALE"]}
     ]
-  }
+  },
+  "focus": ["MONDO:0005148", "OMOP:4152194"]
 }
 ```
 
