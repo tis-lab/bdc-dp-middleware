@@ -58,6 +58,40 @@ partitioned by release:
    `bdc_dp_hm_index` cannot check the first step, so the caller must do it.
    Retiring also drops the release's `hm.public_summary` rows.
 
+### The term closure
+
+`catalog.term_closure` and its copy `hm.term_closure` pair each term with every
+descendant, and with itself, so one lookup expands a concept:
+`concept IN (SELECT descendant FROM term_closure WHERE ancestor = :curie)`.
+[`scripts/build_term_closure.py`](../../scripts/build_term_closure.py) builds a
+release's rows from a pinned Monarch KG release (read in place over HTTPS) and
+our concepts: the packaged VarLib catalogs plus the release's `hm.event`
+concepts, which can be more specific than any catalog concept (type 2 diabetes
+under diabetes mellitus). It keeps rows with one of our concepts on either side:
+
+- **Up:** every KG term above a concept, so a broad term reaches the concepts
+  under it.
+- **Down:** every KG term below a concept, so a term too specific for our data
+  can be traced up to the concepts that cover it.
+
+With `--classes-out` it also writes each term's BDC-HM classes, for
+`catalog.term.bdchm_class` (the criterion type a query on the term needs,
+BDC-Portal#204). The first rule with an answer decides: the classes a concept is
+recorded under (`hm.event.source_class`), else the classes of the concepts under
+the term, else the term's Biolink category where it names one class (Disease →
+Condition, Drug → DrugExposure, ...). A term with two classes gets a row for each
+and has no single criterion type; `catalog.term` holds one, so the loader has to
+choose or leave it out.
+
+The KG closure covers subclass, part of (`BFO:0000050`) and has phenotype
+affecting (`UPHENO:0000001`). Concepts the KG lacks (OMOP, RxCUI, ATC and other
+drug vocabularies today) get only their own row. Record the KG release date as
+`catalog.release.kg_version`.
+
+Not every ancestor is meant to be a public term: whatever builds
+`hm.public_summary` should take its terms from `catalog.term`, not from every
+`ancestor` in the closure.
+
 `hm.release_check` is not partitioned. It is the permanent record of what was
 verified before each release was served, and the rebuild job cannot delete
 from it.
