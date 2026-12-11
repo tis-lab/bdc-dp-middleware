@@ -6,7 +6,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 /** Synthetic demonstration only: no cross-request/account policy certification. */
 public final class DemoDisclosure {
-    public static final int MIN_COUNT=10;
+    private final SearchProfileContract policy = SearchProfileContract.current();
     private final byte[] key;
     private final String release;
     public DemoDisclosure(String release,String key){this.release=release;this.key=key.getBytes(StandardCharsets.UTF_8);}
@@ -14,20 +14,20 @@ public final class DemoDisclosure {
         var sets=input.stream().distinct().sorted(Comparator.<BitSet>comparingInt(BitSet::cardinality).reversed().thenComparing(this::fingerprint)).toList();
         Map<BitSet,Map<String,Object>> result=new HashMap<>(); List<BitSet> reported=new ArrayList<>();
         for(BitSet members:sets) {
-            String status=members.cardinality()<MIN_COUNT?"BELOW_MIN_COUNT":"REPORTED";
+            String status=members.cardinality()<policy.minCount()?"BELOW_MIN_COUNT":"REPORTED";
             if(status.equals("REPORTED"))for(BitSet previous:reported) {
                 if(smallDifference(members,previous)||smallDifference(previous,members)){status="WITHHELD";break;}
             }
             Map<String,Object> count=new LinkedHashMap<>();count.put("count_mode","OBFUSCATED");count.put("count_status",status);
             if(status.equals("REPORTED")) {
-                int noise=Math.floorMod(java.nio.ByteBuffer.wrap(digest(members)).getInt(),7)-3;
-                count.put("participant_count",Math.max(MIN_COUNT,members.cardinality()+noise));reported.add(members);
+                int noise=Math.floorMod(java.nio.ByteBuffer.wrap(digest(members)).getInt(),policy.noiseMax()-policy.noiseMin()+1)+policy.noiseMin();
+                count.put("participant_count",Math.max(policy.minCount(),members.cardinality()+noise));reported.add(members);
             }
             result.put(members,Map.copyOf(count));
         }
         return result;
     }
-    private static boolean smallDifference(BitSet a,BitSet b){BitSet d=(BitSet)a.clone();d.andNot(b);return d.cardinality()>0&&d.cardinality()<MIN_COUNT;}
+    private boolean smallDifference(BitSet a,BitSet b){BitSet d=(BitSet)a.clone();d.andNot(b);return d.cardinality()>0&&d.cardinality()<policy.minCount();}
     private byte[] digest(BitSet members) {
         try {Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));
             mac.update(release.getBytes(StandardCharsets.UTF_8));mac.update((byte)0);return mac.doFinal(members.toByteArray());

@@ -50,6 +50,19 @@ class SearchHttpIntegrationTest {
                 assertThat(json.readTree(forbidden.body()).has("errors")).isTrue();
                 assertThat(json.readTree(forbidden.body()).has("data")).isFalse();
             }
+            // Invalid stored counts must fail even if the client asks only for release.
+            String invalidPublished=json.writeValueAsString(Map.of("query",
+                "{ search(filter:{and:[{condition:{concept:\"HP:0000822\"}},{condition:{concept:\"MONDO:0005015\"}}]}) { release } }"));
+            var invalidResult=http.send(HttpRequest.newBuilder(URI.create(base+"/api/cb/open/query")).header("Content-Type","application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(invalidPublished)).build(),HttpResponse.BodyHandlers.ofString());
+            var rejected=json.readTree(invalidResult.body());
+            assertThat(rejected.at("/errors/0/extensions/code").asText()).isEqualTo("UPSTREAM_INVALID_RESPONSE");
+            assertThat(rejected.at("/data/search").isNull()).isTrue();
+            String stageRequest=json.writeValueAsString(Map.of("query","{ search(stage:3) { release } }"));
+            var stageResult=http.send(HttpRequest.newBuilder(URI.create(base+"/api/cb/auth/query"))
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(stageRequest)).build(),HttpResponse.BodyHandlers.ofString());
+            assertThat(json.readTree(stageResult.body()).has("errors")).isTrue();
+            assertThat(json.readTree(stageResult.body()).has("data")).isFalse();
             String overview=json.writeValueAsString(Map.of("query","{ search { participant_count count_status terms summary { demographics { count_status values { sex } } } } }"));
             var result=http.send(HttpRequest.newBuilder(URI.create(base+"/api/cb/open/query")).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(overview)).build(),HttpResponse.BodyHandlers.ofString());
             assertThat(json.readTree(result.body()).has("errors")).as(result.body()).isFalse();

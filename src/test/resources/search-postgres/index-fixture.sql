@@ -38,3 +38,13 @@ SELECT 'demo-test','non-present-'||n,'Condition','fixture',n,'age_at_event','HP:
 FROM (VALUES (1,'ABSENT'),(31,'ABSENT'),(32,'UNKNOWN'),(33,'HISTORICAL'))v(n,status);
 
 INSERT INTO hm.release_check VALUES ('demo-test','public_facets',0,0,true,now()),('demo-test','overview_row',1,1,true,now());
+
+-- Ancestors have no direct events: these fixtures exercise actual descendant resolution.
+INSERT INTO hm.term_closure(release,ancestor,descendant) VALUES
+ ('demo-test','TEST:condition-parent','HP:0000822'),
+ ('demo-test','TEST:condition-parent','OMOP:4152194'),
+ ('demo-test','TEST:measurement-parent','OMOP:4152194'),
+ ('demo-test','TEST:procedure-parent','SNOMED:232717009');
+SELECT hm.create_release_partitions('closure-other');
+INSERT INTO hm.term_closure(release,ancestor,descendant) VALUES
+ ('closure-other','TEST:condition-parent','MONDO:0005015');

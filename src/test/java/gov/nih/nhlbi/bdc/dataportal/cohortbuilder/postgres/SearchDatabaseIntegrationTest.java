@@ -41,6 +41,22 @@ class SearchDatabaseIntegrationTest {
         assertThat(count(Map.of("age",Map.of("gteDays",14600,"ltDays",27740)))).isEqualTo(36);
         assertThat(count(Map.of("sex",List.of("MALE")))).isEqualTo(20);
     }
+    @Test void closureIncludesDescendantsWithoutCrossReleaseOrClassLeakage() throws Exception {
+        var parent=SearchFilterTest.condition("TEST:condition-parent");
+        assertThat(count(parent)).isEqualTo(20);
+        assertThat(count(Map.of("not",parent))).isEqualTo(20);
+        assertThat(count(Map.of("and",List.of(parent,d())))).isEqualTo(10);
+        assertThat(count(Map.of("or",List.of(parent,d())))).isEqualTo(30);
+        assertThat(count(Map.of("measurement",Map.of("concept","TEST:measurement-parent","operator","GTE","value",130,"unit","mmHg")))).isEqualTo(26);
+        assertThat(count(Map.of("event",Map.of("sourceClass","Procedure","concept","TEST:procedure-parent")))).isEqualTo(10);
+    }
+    @Test void authenticatedStageTwoUsesPublishedRowsAndIncompleteMetadataIsNotInvented() {
+        var response=service.search(h(),null,true);
+        assertThat(response).isEqualTo(service.search(h(),null,false));
+        assertThat(response.get("participant_count")).isEqualTo(java.math.BigInteger.valueOf(17));
+        assertThat(response).doesNotContainKey("research_studies");
+        assertThat(response.get("studies").toString()).contains("name=study:one");
+    }
     @Test void exclusionMeansNoPresentRecordIncludingMissingAndNonPresentEvidence()throws Exception {
         var filter=SearchFilter.compile(Map.of("not",h()));
         try(var c=count.getConnection();var q=c.prepareStatement("SELECT p.ordinal FROM hm.participant_ordinal p WHERE p.release=? AND "+filter.sql()+" ORDER BY p.ordinal")) {

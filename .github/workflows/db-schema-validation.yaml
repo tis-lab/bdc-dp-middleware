@@ -20,6 +20,8 @@ jobs:
           cache-dependency-path: schema/tests/requirements.txt
       - name: Install validation dependencies
         run: python -m pip install -r schema/tests/requirements.txt
+      - name: Check packaged PostgreSQL Summary Profiles and policy
+        run: python scripts/export_search_profiles.py --check
       - name: Compare models with hand-written DDL
         run: python schema/tests/check_schema.py
       - name: Validate the disclosure policy
