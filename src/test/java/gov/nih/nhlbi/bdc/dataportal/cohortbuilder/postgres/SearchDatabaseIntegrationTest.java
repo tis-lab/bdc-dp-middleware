@@ -30,6 +30,16 @@ class SearchDatabaseIntegrationTest {
             try(var r=s.executeQuery()){r.next();return r.getInt(1);}
         }
     }
+    @SuppressWarnings("unchecked") @Test void focusOnlyProjectsTheSuppressedResult()throws Exception {
+        // The disclosure decision for a cell must not depend on whether focus was requested.
+        var all=service.search(Map.of("and",List.of(h(),Map.of("sex",List.of("MALE","FEMALE")))),null,true);
+        var focused=service.search(Map.of("and",List.of(h(),Map.of("sex",List.of("MALE","FEMALE")))),List.of("HP:0000822"),true);
+        var allConditions=(List<Map<String,Object>>)((Map<String,Object>)all.get("summary")).get("conditions");
+        var focusedConditions=(List<Map<String,Object>>)((Map<String,Object>)focused.get("summary")).get("conditions");
+        assertThat(focusedConditions).hasSize(1);
+        assertThat(allConditions).contains(focusedConditions.getFirst());
+        assertThat(((Map<String,Object>)focused.get("summary")).get("demographics")).isEqualTo(((Map<String,Object>)all.get("summary")).get("demographics"));
+    }
     @Test void allNineScenariosMatchExpectedPopulations()throws Exception {
         assertThat(count(h())).isEqualTo(20);
         assertThat(count(Map.of("and",List.of(h(),d())))).isEqualTo(10);
@@ -67,8 +77,10 @@ class SearchDatabaseIntegrationTest {
     }
     @Test void noUnitConversionOrMissingAgeInference()throws Exception {
         assertThat(count(Map.of("measurement",Map.of("concept","OMOP:4152194","operator","GTE","value",130,"unit","kPa")))).isZero();
-        assertThat(count(Map.of("age",Map.of("gteDays",100,"ltDays",102)))).isEqualTo(2);
-        assertThat(count(Map.of("age",Map.of("gteDays",27375,"ltDays",27376)))).isEqualTo(36);
+        // Fixture ages: participant 1 = 0 days, 2 = 100, 3 = 101, 39 missing, the other 36 = 27375 (75 years).
+        assertThat(count(Map.of("age",Map.of("gteDays",0,"ltDays",3650)))).isEqualTo(3);
+        assertThat(count(Map.of("age",Map.of("gteDays",27375,"ltDays",31025)))).isEqualTo(36);
+        assertThatThrownBy(()->count(Map.of("age",Map.of("gteDays",100,"ltDays",102)))).hasMessageContaining("at least one");
     }
     @Test void publishedReaderAndLiveReaderRespectProfileShapeAndGates() {
         var overview=service.search(null,null,false);assertThat(service.search(null,null,true)).isEqualTo(overview);assertThat(((Number)overview.get("participant_count")).intValue()).isEqualTo(37);
@@ -89,9 +101,9 @@ class SearchDatabaseIntegrationTest {
         assertThat(count(Map.of("ethnicity",List.of("NOT_HISPANIC_OR_LATINO")))).isEqualTo(19);
         assertThat(count(Map.of("and",List.of(Map.of("race",List.of("WHITE")),
             Map.of("ethnicity",List.of("HISPANIC_OR_LATINO")),Map.of("sex",List.of("MALE")),
-            Map.of("age",Map.of("gteDays",27375,"ltDays",27376)))))).isEqualTo(7);
+            Map.of("age",Map.of("gteDays",27375,"ltDays",31025)))))).isEqualTo(7);
         assertThat(count(Map.of("age",Map.of("gteDays",0)))).isEqualTo(39);
-        assertThat(count(Map.of("age",Map.of("ltDays",1)))).isEqualTo(1);
+        assertThat(count(Map.of("age",Map.of("ltDays",3650)))).isEqualTo(3);
     }
     @Test void leastPrivilegeAndPoolReuse()throws Exception {
         for(int i=0;i<3;i++)try(var c=pub.getConnection();var s=c.createStatement()) {

@@ -13,7 +13,10 @@ import static gov.nih.nhlbi.bdc.dataportal.cohortbuilder.shared.ApiException.Cod
 
 /** Selects the policy contract before querying; validates the shaped response before release. */
 public final class SearchProfileContract {
-    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(SearchProfileContract.class);
+    // Packaged contracts may carry // comments, e.g. to mark hand-added observation-type mappings.
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(com.fasterxml.jackson.core.json.JsonReadFeature.ALLOW_JAVA_COMMENTS).build();
     private static final SearchProfileContract DEFAULT = new SearchProfileContract(resource("policy.json"));
     private final JsonNode policy;
     private final JsonSchema totals;
@@ -49,8 +52,45 @@ public final class SearchProfileContract {
     static String observationType(String concept) {
         // Use the model's enum meanings; an unknown concept cannot be relabelled safely.
         String value = OBSERVATIONS.path(concept).asText(null);
-        if (value == null) throw invalid();
+        if (value == null) {
+            // Server-side only. A concept identifier is catalog metadata, never a count or participant value,
+            // and the API error stays generic so the client learns nothing about stored concepts.
+            log.error("Measurement concept '{}' has no BDCHM observation-type mapping; response withheld. "
+                    + "Add a 'meaning' to MeasurementObservationTypeEnum and regenerate search-contract.", safe(concept));
+            throw invalid();
+        }
         return value;
+    }
+
+    /** Values of a named enum in the packaged Totals schema. */
+    static java.util.Set<String> schemaEnum(String name) {
+        var values = new java.util.TreeSet<String>();
+        for (JsonNode v : TOTALS_DOCUMENT.path("$defs").path(name).path("enum")) values.add(v.asText());
+        if (values.isEmpty()) throw new IllegalStateException("Missing schema enum " + name);
+        return values;
+    }
+    private static final JsonNode TOTALS_DOCUMENT = resource("TotalsSummaryResponse.json");
+
+    /** True when the concept (or enum name) can be released as a schema observation type. */
+    static boolean hasObservationMapping(String concept) { return OBSERVATIONS.hasNonNull(concept); }
+
+    /** Strips control characters and bounds length so a stored value cannot forge log lines. */
+    static String safe(String value) {
+        if (value == null) return "null";
+        String clean = value.replaceAll("\\p{Cntrl}", "?");
+        return clean.length() > 100 ? clean.substring(0, 100) + "..." : clean;
+    }
+
+    /** Age bin geometry from the policy's age facet, in whole days (the database counts years as 365 days). */
+    public record AgeBins(int widthDays, int openEndedFromDays) {}
+    private static final int DAYS_PER_YEAR = 365;
+    public AgeBins ageBins() {
+        for (JsonNode facet : policy.path("facets")) if (facet.path("name").asText().equals("age")) {
+            JsonNode bins = facet.path("bins");
+            if (bins.path("width_years").isIntegralNumber() && bins.path("open_ended_from").isIntegralNumber())
+                return new AgeBins(bins.path("width_years").intValue() * DAYS_PER_YEAR, bins.path("open_ended_from").intValue() * DAYS_PER_YEAR);
+        }
+        throw new IllegalStateException("Policy has no age facet bins");
     }
 
     public int minCount() { return requiredInt(policy.path("counting"), "min_count"); }
@@ -107,16 +147,27 @@ public final class SearchProfileContract {
     public void validate(Map<String,Object> response, Selection selection) {
         if (!selection.profile().equals("TotalsSummaryResponse")) throw invalid();
         JsonNode document = JSON.valueToTree(response);
-        if (!totals.validate(document).isEmpty()
-                || !document.path("min_count").bigIntegerValue().equals(java.math.BigInteger.valueOf(minCount()))) throw invalid();
+        var violations = totals.validate(document);
+        if (!violations.isEmpty()) {
+            // Keyword and location only: validator messages embed the rejected value.
+            violations.stream().limit(5).forEach(v -> log.error("Summary Profile violation: keyword={} at {}",
+                    safe(v.getType()), safe(String.valueOf(v.getInstanceLocation()))));
+            throw invalid();
+        }
+        if (!document.path("min_count").bigIntegerValue().equals(java.math.BigInteger.valueOf(minCount()))) {
+            log.error("Summary Profile violation: min_count does not match policy");
+            throw invalid();
+        }
         // The generated profile enforces structure, not the policy's numeric threshold.
         checkReportedCounts(document);
     }
 
     private void checkReportedCounts(JsonNode node) {
         if (node.isObject() && node.path("count_status").asText().equals("REPORTED")
-                && node.path("participant_count").decimalValue().compareTo(java.math.BigDecimal.valueOf(minCount())) < 0)
+                && node.path("participant_count").decimalValue().compareTo(java.math.BigDecimal.valueOf(minCount())) < 0) {
+            log.error("Summary Profile violation: REPORTED count below policy min_count (id={})", safe(node.path("id").asText(null)));
             throw invalid();
+        }
         if (node.isContainerNode()) for (JsonNode child : node) checkReportedCounts(child);
     }
     private static ApiException invalid() {

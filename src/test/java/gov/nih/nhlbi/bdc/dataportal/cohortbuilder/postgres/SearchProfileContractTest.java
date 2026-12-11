@@ -93,4 +93,71 @@ class SearchProfileContractTest {
         response.put("min_count",20);assertThatThrownBy(()->changed.validate(response,changed.selectStage(true,3))).isInstanceOf(gov.nih.nhlbi.bdc.dataportal.cohortbuilder.shared.ApiException.class);
         response.put("participant_count",25);changed.validate(response,changed.selectStage(true,3));
     }
+    @Test void reportsWhichConceptsHaveAnObservationMapping() {
+        for (String c : List.of("OMOP:3000905","OMOP:3007070","OMOP:3013682","OMOP:3025315","OMOP:3036277","OMOP:3038553","OMOP:4152194","BMI"))
+            assertThat(SearchProfileContract.hasObservationMapping(c)).as(c).isTrue();
+        assertThat(SearchProfileContract.hasObservationMapping("OMOP:0")).isFalse();
+        assertThat(SearchProfileContract.safe("OMOP:1\nforged line")).doesNotContain("\n");
+        assertThat(SearchProfileContract.safe("x".repeat(500)).length()).isLessThan(110);
+    }
+    @Test void startupCheckFailsOnUnmappedMeasurementConceptsUnlessRelaxed() {
+        var template = org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        org.mockito.Mockito.when(template.queryForList(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(String.class),
+                org.mockito.ArgumentMatchers.<Object[]>any())).thenAnswer(call -> {
+                    String sql = call.getArgument(0);
+                    if (sql.contains("DISTINCT concept")) return List.of("OMOP:4152194","OMOP:999");
+                    if (sql.contains("source_class ||") || sql.contains("'|'")) return List.of("Condition|PRESENT","DrugExposure|PRESENT","Procedure|ABSENT");
+                    return List.of("ONESELF","NATURAL_MOTHER");
+                });
+        var jdbc = new gov.nih.nhlbi.bdc.dataportal.cohortbuilder.db.TieredJdbc(template, template);
+        var settings = new SearchSettings("2026.10","12345678901234567890123456789012",100,100);
+        assertThatThrownBy(() -> new ReleaseConceptCheck(jdbc, settings, true).run(null))
+                .hasMessageContaining("OMOP:999").hasMessageNotContaining("OMOP:4152194");
+        new ReleaseConceptCheck(jdbc, settings, false).run(null);
+    }
+    @Test void stigmatizingTermsCannotBeUsedAsFilterOrFocus() {
+        var settings = new SearchSettings("2026.10","12345678901234567890123456789012",100,100,List.of("HP:0009999"));
+        var service = new PostgresSearchService(null, null, null, settings);   // the guard runs before any database access
+        for (boolean authenticated : List.of(false, true)) {
+            assertThatThrownBy(() -> service.search(SearchFilterTest.condition("HP:0009999"), null, authenticated))
+                    .hasMessageContaining("cannot be used as a filter or focus");
+            assertThatThrownBy(() -> service.search(SearchFilterTest.condition("HP:0000822"), List.of("HP:0009999"), authenticated))
+                    .hasMessageContaining("cannot be used as a filter or focus");
+        }
+        assertThat(new SearchSettings("r","12345678901234567890123456789012",1,1).stigmatizingTerms()).isEmpty();
+        assertThatThrownBy(() -> new SearchSettings("r","12345678901234567890123456789012",1,1,List.of("not a curie")))
+                .isInstanceOf(RuntimeException.class);
+    }
+    @Test void settingsBindFromPropertiesIncludingAnEmptyStigmatizingList() {
+        for (String listed : List.of("", "HP:1, HP:2")) {
+            var source = new org.springframework.boot.context.properties.source.MapConfigurationPropertySource(Map.of(
+                    "app.search.release", "2026.10", "app.search.noise-key", "12345678901234567890123456789012",
+                    "app.search.stigmatizing-terms", listed));
+            var bound = new org.springframework.boot.context.properties.bind.Binder(source).bind("app.search", SearchSettings.class).get();
+            assertThat(bound.release()).isEqualTo("2026.10");
+            assertThat(bound.maxCells()).isEqualTo(1000);
+            assertThat(bound.stigmatizingTerms()).isEqualTo(listed.isEmpty() ? List.of() : List.of("HP:1", "HP:2"));
+        }
+    }
+    @Test void retiredReleasesAreNotServed() {
+        PostgresSearchService.requireServable("active");
+        PostgresSearchService.requireServable("loading");   // synthetic fixtures are loaded in this state
+        assertThatThrownBy(() -> PostgresSearchService.requireServable("retired")).hasMessageContaining("retired");
+    }
+    @Test void startupCheckRejectsOutOfEnumStatusesAndRelationships() {
+        var template = org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        org.mockito.Mockito.when(template.queryForList(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(String.class),
+                org.mockito.ArgumentMatchers.<Object[]>any())).thenAnswer(call -> {
+                    String sql = call.getArgument(0);
+                    if (sql.contains("DISTINCT concept")) return List.of("OMOP:4152194");
+                    if (sql.contains("'|'")) return List.of("Condition|PRESENT","Condition|HISTORICAL","Procedure|HISTORICAL","DrugExposure|<null>","DrugExposure|BOGUS");
+                    return List.of("ONESELF","COUSIN");
+                });
+        var jdbc = new gov.nih.nhlbi.bdc.dataportal.cohortbuilder.db.TieredJdbc(template, template);
+        var settings = new SearchSettings("2026.10","12345678901234567890123456789012",100,100);
+        assertThatThrownBy(() -> new ReleaseConceptCheck(jdbc, settings, true).run(null))
+                .hasMessageContaining("Procedure|HISTORICAL").hasMessageContaining("DrugExposure|<null>")
+                .hasMessageContaining("DrugExposure|BOGUS").hasMessageContaining("COUSIN")
+                .hasMessageNotContaining("Condition|HISTORICAL").hasMessageNotContaining("Condition|PRESENT");
+    }
 }

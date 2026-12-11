@@ -141,17 +141,17 @@
   "OBA:VT2000000": "MEAN_ARTERIAL_PRESSURE",
   "OMOP:1552124": "OPG",
   "OMOP:21493059": "FRUIT_SERVING",
-  "OMOP:3000905": "WHITE_BLOOD_CELL_COUNT",
+  "OMOP:3000905": "WHITE_BLOOD_CELL_COUNT",  // MANUAL: inferred from units, not in bdchm.yaml; verify, then add the meaning there and regenerate
   "OMOP:3001804": "IL1_BETA",
   "OMOP:3004578": "IL10",
-  "OMOP:3007070": "HDL",
+  "OMOP:3007070": "HDL",  // MANUAL: inferred from units, not in bdchm.yaml; verify, then add the meaning there and regenerate
   "OMOP:3011505": "FEV1_FVC",
   "OMOP:3011888": "ISOPROSTANE_8_EPI_PGF2A",
-  "OMOP:3013682": "BUN",
+  "OMOP:3013682": "BUN",  // MANUAL: inferred from units, not in bdchm.yaml; verify, then add the meaning there and regenerate
   "OMOP:3021806": "MED_USE",
-  "OMOP:3025315": "BODY_WEIGHT",
-  "OMOP:3036277": "HEIGHT",
-  "OMOP:3038553": "BMI",
+  "OMOP:3025315": "BODY_WEIGHT",  // MANUAL: inferred from units, not in bdchm.yaml; verify, then add the meaning there and regenerate
+  "OMOP:3036277": "HEIGHT",  // MANUAL: inferred from units, not in bdchm.yaml; verify, then add the meaning there and regenerate
+  "OMOP:3038553": "BMI",  // MANUAL: inferred from units, not in bdchm.yaml; verify, then add the meaning there and regenerate
   "OMOP:3041450": "LPPLA2_MASS",
   "OMOP:3043144": "IL18",
   "OMOP:313459": "SLP_AP_STAT",
