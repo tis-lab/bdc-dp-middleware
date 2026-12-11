@@ -15,6 +15,31 @@ class DemoDisclosureTest {
         assertThat(result).isEqualTo(policy.release(List.of(half,small,near,all,half)));
         int n=(Integer)result.get(all).get("participant_count");assertThat(n).isBetween(37,43);
     }
+    @Test void overlapUsesSymmetricDifferenceRatherThanEitherOneSidedDifference() {
+        BitSet a=set(41);                         // participants 1..40
+        BitSet b=set(36);b.set(41,56);            // 1..35 and 41..55
+        // a-b has 5, b-a has 15: symmetric difference is 20, not below 10.
+        var disclosure=new DemoDisclosure("release","a-test-key-long-enough-for-the-demo");
+        var result=disclosure.release(List.of(a,b));
+        assertThat(result.get(a).get("count_status")).isEqualTo("REPORTED");
+        assertThat(result.get(b).get("count_status")).isEqualTo("REPORTED");
+        assertThat(result).isEqualTo(disclosure.release(List.of(b,a)));
+        assertThat(a.cardinality()).isEqualTo(40);
+        assertThat(b.cardinality()).isEqualTo(50);
+    }
+    @Test void symmetricDifferenceBoundaryAndIdenticalSetsFollowThePolicy() {
+        BitSet a=set(41);
+        BitSet boundary=set(36);boundary.set(41,46); // 5 removed + 5 added = 10
+        BitSet close=set(38);close.set(41,43);      // 3 removed + 2 added = 5
+        var disclosure=new DemoDisclosure("release","a-test-key-long-enough-for-the-demo");
+        var allowed=disclosure.release(List.of(a,boundary));
+        assertThat(allowed.values()).allSatisfy(v -> assertThat(v.get("count_status")).isEqualTo("REPORTED"));
+        var blocked=disclosure.release(List.of(a,close));
+        assertThat(blocked.get(a).get("count_status")).isEqualTo("REPORTED");
+        assertThat(blocked.get(close).get("count_status")).isEqualTo("WITHHELD");
+        assertThat(blocked.get(close)).doesNotContainKey("participant_count");
+        assertThat(disclosure.release(List.of(a,(BitSet)a.clone()))).hasSize(1);
+    }
     @Test void noisyCountsNeverFallBelowMinimum() {
         for(int i=0;i<100;i++) {
             var result=new DemoDisclosure("release-"+i,"a-test-key-long-enough-for-the-demo").release(List.of(set(11)));

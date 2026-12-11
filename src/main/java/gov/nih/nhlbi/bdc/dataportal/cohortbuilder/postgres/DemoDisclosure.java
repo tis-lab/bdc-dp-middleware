@@ -16,7 +16,7 @@ public final class DemoDisclosure {
         for(BitSet members:sets) {
             String status=members.cardinality()<policy.minCount()?"BELOW_MIN_COUNT":"REPORTED";
             if(status.equals("REPORTED"))for(BitSet previous:reported) {
-                if(smallDifference(members,previous)||smallDifference(previous,members)){status="WITHHELD";break;}
+                if(smallDifference(members,previous)){status="WITHHELD";break;}
             }
             Map<String,Object> count=new LinkedHashMap<>();count.put("count_mode","OBFUSCATED");count.put("count_status",status);
             if(status.equals("REPORTED")) {
@@ -27,7 +27,13 @@ public final class DemoDisclosure {
         }
         return result;
     }
-    private boolean smallDifference(BitSet a,BitSet b){BitSet d=(BitSet)a.clone();d.andNot(b);return d.cardinality()>0&&d.cardinality()<policy.minCount();}
+    private boolean smallDifference(BitSet a,BitSet b) {
+        // schema/app/policy.yaml: count participants in either set, but not both.
+        // A small one-sided difference alone is not the policy's overlap condition.
+        BitSet difference=(BitSet)a.clone();
+        difference.xor(b);
+        return difference.cardinality()>0 && difference.cardinality()<policy.minCount();
+    }
     private byte[] digest(BitSet members) {
         try {Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(key,"HmacSHA256"));
             mac.update(release.getBytes(StandardCharsets.UTF_8));mac.update((byte)0);return mac.doFinal(members.toByteArray());
