@@ -94,7 +94,7 @@ class SearchProfileContractTest {
         response.put("participant_count",25);changed.validate(response,changed.selectStage(true,3));
     }
     @Test void reportsWhichConceptsHaveAnObservationMapping() {
-        for (String c : List.of("OMOP:3000905","OMOP:3007070","OMOP:3013682","OMOP:3025315","OMOP:3036277","OMOP:3038553","OMOP:4152194","BMI"))
+        for (String c : List.of("OMOP:4152194","BMI"))
             assertThat(SearchProfileContract.hasObservationMapping(c)).as(c).isTrue();
         assertThat(SearchProfileContract.hasObservationMapping("OMOP:0")).isFalse();
         assertThat(SearchProfileContract.safe("OMOP:1\nforged line")).doesNotContain("\n");

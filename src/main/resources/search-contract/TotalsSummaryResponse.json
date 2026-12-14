@@ -13807,7 +13807,7 @@
     }
   ],
   "description": "",
-  "metamodel_version": "1.12.0",
+  "metamodel_version": "1.11.0",
   "not": {
     "required": [
       "outside_scope"
