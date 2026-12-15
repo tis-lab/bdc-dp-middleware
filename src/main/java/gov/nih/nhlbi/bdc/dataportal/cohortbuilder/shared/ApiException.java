@@ -3,7 +3,7 @@ package gov.nih.nhlbi.bdc.dataportal.cohortbuilder.shared;
 
 public final class ApiException extends RuntimeException {
 
-    /** Stable values for {@code errors[].extensions.code}. See {@code docs/frontend.md}. */
+    /** Stable values for {@code errors[].extensions.code}. */
     public enum Code {
 
         /** The request was wrong: blank or over-long term, or pagination out of bounds. Not retryable. */
