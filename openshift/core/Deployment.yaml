@@ -90,32 +90,54 @@ objects:
                   value: "${PG_STRICT_CONCEPT_CHECK}"
                 - name: PG_AUTH_MODE
                   value: "${PG_AUTH_MODE}"
-                - name: PG_HOST
-                  value: "${PG_HOST}"
-                - name: PG_PORT
-                  value: "${PG_PORT}"
                 - name: PG_DATABASE
                   value: "${PG_DATABASE}"
                 - name: PG_METADATA_DATABASE
                   value: "${PG_METADATA_DATABASE}"
-                - name: PG_SSL_MODE
-                  value: "${PG_SSL_MODE}"
                 - name: PG_SSL_ROOT_CERT
                   value: "${PG_SSL_ROOT_CERT}"
-                - name: PG_PUBLIC_USER
-                  value: "${PG_PUBLIC_USER}"
-                - name: PG_COUNTING_USER
-                  value: "${PG_COUNTING_USER}"
                 - name: PG_PUBLIC_CLIENT_ID
                   value: "${PG_PUBLIC_CLIENT_ID}"
                 - name: PG_COUNTING_CLIENT_ID
                   value: "${PG_COUNTING_CLIENT_ID}"
-                - name: PG_RELEASE
-                  value: "${PG_RELEASE}"
                 - name: PG_STIGMATIZING_TERMS
                   value: "${PG_STIGMATIZING_TERMS}"
-                # Secrets are optional so a deployment with PG_ENABLED=false needs no secret.
-                # With PG_ENABLED=true a missing one stops startup with a message naming it.
+                - name: PG_RELEASE
+                  valueFrom:
+                    secretKeyRef:
+                      name: ${PG_SECRET_NAME}
+                      key: release
+                      optional: true
+                - name: PG_HOST
+                  valueFrom:
+                    secretKeyRef:
+                      name: ${PG_SECRET_NAME}
+                      key: host
+                      optional: true
+                - name: PG_PORT
+                  valueFrom:
+                    secretKeyRef:
+                      name: ${PG_SECRET_NAME}
+                      key: port
+                      optional: true
+                - name: PG_SSL_MODE
+                  valueFrom:
+                    secretKeyRef:
+                      name: ${PG_SECRET_NAME}
+                      key: ssl-mode
+                      optional: true
+                - name: PG_PUBLIC_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: ${PG_SECRET_NAME}
+                      key: public-user
+                      optional: true
+                - name: PG_COUNTING_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: ${PG_SECRET_NAME}
+                      key: counting-user
+                      optional: true
                 - name: PG_PUBLIC_PASSWORD
                   valueFrom:
                     secretKeyRef:
@@ -354,14 +376,6 @@ parameters:
     description: password, service-principal or managed-identity
     value: "password"
 
-  - name: PG_HOST
-    description: PostgreSQL server DNS name (index and metadata databases must be on the same server)
-    value: ""
-
-  - name: PG_PORT
-    description: PostgreSQL port
-    value: "5432"
-
   - name: PG_DATABASE
     description: Index database
     value: "bdc_dp_hm_index"
@@ -370,21 +384,9 @@ parameters:
     description: Metadata database
     value: "bdc_dp_metadata"
 
-  - name: PG_SSL_MODE
-    description: disable, require, verify-ca or verify-full
-    value: "verify-full"
-
   - name: PG_SSL_ROOT_CERT
     description: Path inside the pod of the PEM that signs the server certificate, for example a file in /nihchaincerts
     value: ""
-
-  - name: PG_PUBLIC_USER
-    description: Runtime login for the public tier (never an API, owner or loading role)
-    value: "middleware"
-
-  - name: PG_COUNTING_USER
-    description: Runtime login for the counting tier (may be the same login)
-    value: "middleware"
 
   - name: PG_PUBLIC_CLIENT_ID
     description: Entra client ID for the public tier. Leave empty with password authentication.
@@ -394,16 +396,10 @@ parameters:
     description: Entra client ID for the counting tier. Leave empty with password authentication.
     value: ""
 
-  - name: PG_RELEASE
-    description: The single release this instance serves, exactly as in catalog.release (for example 2026-12-11-SYNTH-V2)
-    value: ""
-
   - name: PG_STIGMATIZING_TERMS
     description: Comma-separated concept CURIEs the policy marks stigmatizing. Empty means none.
     value: ""
 
   - name: PG_SECRET_NAME
-    description: >-
-      Secret that holds public-password, counting-password, public-client-secret, counting-client-secret
-      and noise-key (the noise key is at least 32 characters). Placeholder name: confirm it with the OpenShift team.
-    value: "bdc-cohort-builder-pg"
+    description: Secret holding the PostgreSQL connection settings.
+    value: "bdc-cohort-builder-service-pg"
