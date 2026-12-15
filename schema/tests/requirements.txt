@@ -1,0 +1,8 @@
+# Dependencies of schema/tests/check_schema.py, schema/scripts/generate_summary_profiles.py and the pytest tests in
+# schema/tests (run from the repository root: python -m pytest schema/tests)
+linkml==1.11.1
+# Not pinned by linkml itself. It sets metamodel_version in the generated search contracts,
+# so an unpinned runtime makes `export_search_profiles.py --check` differ between machines.
+linkml-runtime==1.12.1
+pglast==8.8
+pytest==9.2.0

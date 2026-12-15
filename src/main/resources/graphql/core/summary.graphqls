@@ -1,12 +1,9 @@
 """Nonnegative integral count, serialized as a JSON number; not limited to GraphQL Int's 32 bits."""
 scalar Count
-"""Decimal boundary serialized as a JSON number."""
+"""Decimal boundary serialized as a JSON number without conversion to a Java double."""
 scalar Decimal
 
-extend type Query {
-  """Fixed synthetic YAML scenarios. Omit filter and focus for the page-load example. Unmatched selections return null (no packaged example), not zero participants."""
-  summary(filter: SummaryFilterInput, focus: [ID!]): SummaryResponse
-}
+
 
 """Request shape retained for API compatibility. Only scenarios registered in the packaged manifest are available.
 Condition defaults are normalized; unregistered conditions and AND/OR requests return null.
@@ -40,10 +37,14 @@ enum SummarizedSlot { sex race ethnicity age_at_index }
 enum RelationSource { KG CURATED }
 
 type SummaryResponse {
+  count_mode: CountMode
+  count_status: CountStatus
+  participant_count: Count
+
   release: String!
   seed: String
   """Concepts requested for description, not participant selection. Empty when omitted.
-  The focus must match a packaged scenario; no related-term expansion.
+  Current implementation supports exact condition concepts; no related-term expansion.
   """
   focus: [ID!]!
   """Summary IDs required in every branch. Does not serialize the full AND/OR request; retain that request client-side."""
@@ -51,7 +52,7 @@ type SummaryResponse {
   min_count: Count!
   terms: TermDictionary!
   relations: [TermRelation!]!
-  research_studies: [ResearchStudy!]!
+  research_studies: [ResearchStudy!]
   studies: [StudySummary!]!
   summary: SummaryFacets!
   suppressed_study_count: Count
@@ -83,14 +84,20 @@ type ResearchStudy {
 scalar TermDictionary
 
 type StudySummary {
+  count_mode: CountMode
+  count_status: CountStatus
+
   research_study: ID!
-  participant_count: Count!
+  participant_count: Count
   name: String
 }
 
 type StudyContribution {
+  count_mode: CountMode
+  count_status: CountStatus
+
   research_study: ID!
-  participant_count: Count!
+  participant_count: Count
 }
 
 type SummaryFacets {
@@ -103,10 +110,14 @@ type SummaryFacets {
 }
 
 type ParticipantSummary {
+  count_mode: CountMode
+  count_status: CountStatus
+  participant_count: Count
+
   id: ID!
   summarized_slot: SummarizedSlot!
-  """Precomputed participant count from the selected synthetic scenario."""
-  studies: [StudyContribution!]!
+  """Estimated participants matching the executed selection; recorded values include UNKNOWN."""
+  studies: [StudyContribution!]
   """Optional aggregate number of observations, not a list of observations."""
   record_count: Count
   """Lower bin bound, inclusive. Null means open-ended."""
@@ -115,63 +126,83 @@ type ParticipantSummary {
   bin_high: Decimal
   bin_unit: String
   """Recursive breakdown of this summary. Omitted small cells are not zero."""
-  values: [ParticipantSummary!]!
+  values: [ParticipantSummary!]
 }
 
 type DemographySummary {
+  count_mode: CountMode
+  count_status: CountStatus
+  participant_count: Count
+
   id: ID!
   summarized_slot: SummarizedSlot!
-  """Precomputed participant count from the selected synthetic scenario."""
-  studies: [StudyContribution!]!
+  """Estimated participants matching the executed selection; recorded values include UNKNOWN."""
+  studies: [StudyContribution!]
   """Optional aggregate number of observations, not a list of observations."""
   record_count: Count
   sex: String
-  race: [String!]!
+  race: [String!]
   ethnicity: String
-  values: [DemographySummary!]!
+  values: [DemographySummary!]
 }
 
 type ConditionSummary {
+  count_mode: CountMode
+  count_status: CountStatus
+  participant_count: Count
+
   id: ID!
   condition_concept: ID
   condition_status: String
   relationship_to_participant: String
-  """Precomputed participant count from the selected synthetic scenario."""
-  studies: [StudyContribution!]!
+  """Estimated participants matching the executed selection; recorded values include UNKNOWN."""
+  studies: [StudyContribution!]
   """Optional aggregate number of observations, not a list of observations."""
   record_count: Count
   """Recursive breakdown of this summary. Omitted small cells are not zero."""
-  values: [ConditionSummary!]!
+  values: [ConditionSummary!]
 }
 
 type ProcedureSummary {
+  count_mode: CountMode
+  count_status: CountStatus
+  participant_count: Count
+
   id: ID!
   procedure_concept: ID
   procedure_status: String
-  """Precomputed participant count from the selected synthetic scenario."""
-  studies: [StudyContribution!]!
+  """Estimated participants matching the executed selection; recorded values include UNKNOWN."""
+  studies: [StudyContribution!]
   """Optional aggregate number of observations, not a list of observations."""
   record_count: Count
   """Recursive breakdown of this summary. Omitted small cells are not zero."""
-  values: [ProcedureSummary!]!
+  values: [ProcedureSummary!]
 }
 
 type DrugExposureSummary {
+  count_mode: CountMode
+  count_status: CountStatus
+  participant_count: Count
+
   id: ID!
   drug_concept: ID
-  """Precomputed participant count from the selected synthetic scenario."""
-  studies: [StudyContribution!]!
+  """Estimated participants matching the executed selection; recorded values include UNKNOWN."""
+  studies: [StudyContribution!]
   """Optional aggregate number of observations, not a list of observations."""
   record_count: Count
   """Recursive breakdown of this summary. Omitted small cells are not zero."""
-  values: [DrugExposureSummary!]!
+  values: [DrugExposureSummary!]
 }
 
 type MeasurementObservationSummary {
+  count_mode: CountMode
+  count_status: CountStatus
+  participant_count: Count
+
   id: ID!
   observation_type: String
-  """Precomputed participant count from the selected synthetic scenario."""
-  studies: [StudyContribution!]!
+  """Estimated participants matching the executed selection; recorded values include UNKNOWN."""
+  studies: [StudyContribution!]
   """Optional aggregate number of observations, not a list of observations."""
   record_count: Count
   """Lower bin bound, inclusive. Null means open-ended."""
@@ -184,5 +215,8 @@ type MeasurementObservationSummary {
   """Laboratory reference-range upper bound. This is not a bin boundary."""
   range_high: Decimal
   """Recursive breakdown of this summary. Omitted small cells are not zero."""
-  values: [MeasurementObservationSummary!]!
+  values: [MeasurementObservationSummary!]
 }
+
+enum CountMode { EXACT OBFUSCATED }
+enum CountStatus { REPORTED LISTED BELOW_MIN_COUNT WITHHELD }

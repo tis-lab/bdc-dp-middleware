@@ -7,7 +7,7 @@ import graphql.GraphQLContext;
 import graphql.execution.CoercedVariables;
 import graphql.language.Value;
 import graphql.schema.*;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.graphql.execution.RuntimeWiringConfigurer;
@@ -21,7 +21,7 @@ public class SummaryScalarConfiguration {
         return GraphQLScalarType.newScalar().name("TermDictionary")
                 .coercing(new Coercing<>() {
                     @Override
-                    public Object serialize(@org.jspecify.annotations.NonNull Object input, @org.jspecify.annotations.NonNull GraphQLContext context, @org.jspecify.annotations.NonNull Locale locale) {
+                    public Object serialize(@NonNull Object input, @NonNull GraphQLContext context, @NonNull Locale locale) {
                         if (!(input instanceof java.util.Map<?, ?> dictionary))
                             throw new CoercingSerializeException("Invalid term dictionary");
                         var result = new java.util.LinkedHashMap<String, Object>();
@@ -38,13 +38,13 @@ public class SummaryScalarConfiguration {
                     }
 
                     @Override
-                    public Object parseValue(@org.jspecify.annotations.NonNull Object input, @org.jspecify.annotations.NonNull GraphQLContext context, @org.jspecify.annotations.NonNull Locale locale) {
+                    public Object parseValue(@NonNull Object input, @NonNull GraphQLContext context, @NonNull Locale locale) {
                         throw new CoercingParseValueException("TermDictionary is output-only");
                     }
 
                     @Override
-                    public Object parseLiteral(@org.jspecify.annotations.NonNull Value<?> input, @org.jspecify.annotations.NonNull CoercedVariables variables,
-                                               @org.jspecify.annotations.NonNull GraphQLContext context, @org.jspecify.annotations.NonNull Locale locale) {
+                    public Object parseLiteral(@NonNull Value<?> input, @NonNull CoercedVariables variables,
+                                               @NonNull GraphQLContext context, @NonNull Locale locale) {
                         throw new CoercingParseLiteralException("TermDictionary is output-only");
                     }
                 }).build();
@@ -59,13 +59,28 @@ public class SummaryScalarConfiguration {
 
             @Override
             public Object parseValue(@NonNull Object input, @NonNull GraphQLContext context, @NonNull Locale locale) {
-                throw new CoercingParseValueException(name + " is output-only");
+                if (type != BigDecimal.class)
+                    throw new CoercingParseValueException(name + " is output-only");
+                if (input instanceof Number) {
+                    try {
+                        return new BigDecimal(input.toString());
+                    } catch (NumberFormatException ex) {
+                        throw new CoercingParseValueException("Decimal must be a finite number");
+                    }
+                }
+                throw new CoercingParseValueException("Decimal must be a number");
             }
 
             @Override
             public Object parseLiteral(@NonNull Value<?> input, @NonNull CoercedVariables variables,
                                        @NonNull GraphQLContext context, @NonNull Locale locale) {
-                throw new CoercingParseLiteralException(name + " is output-only");
+                if (type != BigDecimal.class)
+                    throw new CoercingParseLiteralException(name + " is output-only");
+                if (input instanceof graphql.language.IntValue integer)
+                    return new BigDecimal(integer.getValue());
+                if (input instanceof graphql.language.FloatValue decimal)
+                    return decimal.getValue();
+                throw new CoercingParseLiteralException("Decimal must be a numeric literal");
             }
         }).build();
     }
