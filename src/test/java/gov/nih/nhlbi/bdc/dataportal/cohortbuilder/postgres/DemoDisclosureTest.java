@@ -33,7 +33,7 @@ class DemoDisclosureTest {
         BitSet close=set(38);close.set(41,43);      // 3 removed + 2 added = 5
         var disclosure=new DemoDisclosure("release","a-test-key-long-enough-for-the-demo");
         var allowed=disclosure.release(List.of(a,boundary));
-        assertThat(allowed.values()).allSatisfy(v -> assertThat(v.get("count_status")).isEqualTo("REPORTED"));
+        assertThat(allowed.values()).isNotEmpty().allSatisfy(v -> assertThat(v.get("count_status")).isEqualTo("REPORTED"));
         var blocked=disclosure.release(List.of(a,close));
         assertThat(blocked.get(a).get("count_status")).isEqualTo("REPORTED");
         assertThat(blocked.get(close).get("count_status")).isEqualTo("WITHHELD");
@@ -60,7 +60,7 @@ class DemoDisclosureTest {
         var group=new DemoDisclosure.Group(parent,List.of(a,c));
         var disclosure=new DemoDisclosure("release",KEY);
         var result=disclosure.release(List.of(parent,a,c),List.of(group));
-        assertThat(result.values()).allSatisfy(v->assertThat(v.get("count_status")).isEqualTo("REPORTED"));
+        assertThat(result.values()).isNotEmpty().allSatisfy(v->assertThat(v.get("count_status")).isEqualTo("REPORTED"));
         BitSet safe=range(1,31),d=range(1,21),e=range(21,31);                    // remainder 0 again
         assertThat(disclosure.release(List.of(safe,d,e),List.of(new DemoDisclosure.Group(safe,List.of(d,e))))).hasSize(3);
         BitSet p2=range(1,61),x=range(1,29),y=range(29,53),z=range(53,57);
