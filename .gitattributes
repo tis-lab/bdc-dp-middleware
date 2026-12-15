@@ -9,6 +9,11 @@ schema/portal-varlib/vendor/** -whitespace
 src/main/resources/summary/*.yaml text eol=lf
 schema/summary.yaml text eol=lf
 schema/terms.yaml text eol=lf
-synthetic/bdchm.yaml text eol=lf
 
-synthetic/bdchm.yaml -whitespace
+
+# Search contracts and fixture scripts must remain portable across Windows and Linux.
+schema/app/** text eol=lf
+schema/bdchm/** text eol=lf
+src/main/resources/search-contract/*.json text eol=lf
+src/test/resources/search-postgres/** text eol=lf
+schema/bdchm/** -whitespace

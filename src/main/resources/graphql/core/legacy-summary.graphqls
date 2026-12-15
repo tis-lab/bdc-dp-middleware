@@ -1,0 +1,4 @@
+extend type Query {
+  """Fixed synthetic YAML scenarios. Omit filter and focus for the page-load example. Unmatched selections return null (no packaged example), not zero participants."""
+  summary(filter: SummaryFilterInput, focus: [ID!]): SummaryResponse
+}
