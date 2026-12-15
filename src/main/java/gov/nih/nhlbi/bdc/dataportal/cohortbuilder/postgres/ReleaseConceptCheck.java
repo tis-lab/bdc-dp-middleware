@@ -24,9 +24,6 @@ import org.springframework.stereotype.Component;
 public class ReleaseConceptCheck implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(ReleaseConceptCheck.class);
     private static final int REPORT_LIMIT = 50;
-    /** Built once from the pinned enum aliases; nothing a caller or a database value supplies reaches it. */
-    private static final String BAD_RELATIONSHIP_SQL = "SELECT DISTINCT " + SearchEnums.expression("relationship", "relationship")
-            + " FROM hm.event WHERE release = ? AND source_class = 'Condition' AND relationship IS NOT NULL ORDER BY 1";
 
     private final TieredJdbc jdbc;
     private final SearchSettings settings;
@@ -62,8 +59,12 @@ public class ReleaseConceptCheck implements ApplicationRunner {
         if (!badStatus.isEmpty()) problems.add(badStatus.size() + " class|status value(s) outside the schema enum: " + shown(badStatus));
 
         Set<String> relationships = SearchProfileContract.schemaEnum("FamilyRelationshipEnum");
-        List<String> badRelationship = counting.queryForList(BAD_RELATIONSHIP_SQL, String.class, release)
-                .stream().filter(r -> !relationships.contains(r)).toList();
+        // Stored codes are mapped to enum names here, with the same aliases the search uses in SQL.
+        List<String> badRelationship = counting.queryForList(
+                "SELECT DISTINCT relationship FROM hm.event WHERE release = ? AND source_class = 'Condition' "
+                        + "AND relationship IS NOT NULL ORDER BY 1", String.class, release)
+                .stream().map(r -> SearchEnums.canonical("relationship", r)).distinct().sorted()
+                .filter(r -> !relationships.contains(r)).toList();
         if (!badRelationship.isEmpty()) problems.add(badRelationship.size() + " condition relationship value(s) outside the schema enum: " + shown(badRelationship));
 
         if (problems.isEmpty()) {

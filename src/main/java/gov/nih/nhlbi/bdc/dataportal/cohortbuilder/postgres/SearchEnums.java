@@ -30,6 +30,12 @@ final class SearchEnums {
                 Map.entry("OMOP:45884467","ONESELF")));
     static java.util.Set<String> values(String kind) { return java.util.Set.copyOf(ALIASES.get(kind).values()); }
     static java.util.Set<String> relationships() { return java.util.Set.of("ONESELF","NATURAL_PARENT","NATURAL_FATHER","NATURAL_MOTHER","NATURAL_SIBLING","NATURAL_BROTHER","NATURAL_SISTER","NATURAL_CHILD","BLOOD_RELATIVE"); }
+    /** The enum name for a stored code, or the value unchanged: the Java counterpart of {@link #expression}. */
+    static String canonical(String kind, String value) {
+        var aliases = ALIASES.get(kind);
+        if (aliases == null) throw new IllegalArgumentException("Unknown enum kind");
+        return aliases.getOrDefault(value, value);
+    }
     static String expression(String kind, String column) {
         var aliases = ALIASES.get(kind);
         if (aliases == null) throw new IllegalArgumentException("Unknown enum kind");
