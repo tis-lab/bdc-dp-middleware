@@ -241,10 +241,19 @@ public class PostgresSearchService {
         try(Connection c=ds.getConnection()) {
             c.setReadOnly(true);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
             try {
-                try(Statement s=c.createStatement()){s.execute("SET LOCAL ROLE "+role);s.execute("SET LOCAL statement_timeout = '"+(role.equals("api_public")?2:30)+"s'");}
+                try(Statement s=c.createStatement()){s.execute(setRoleSql(role));s.execute(statementTimeoutSql(role));}
                 T result=work.run(c);c.commit();return result;
             }catch(SQLException|RuntimeException e){try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;}
         }catch(SQLException e){throw new ApiException("57014".equals(e.getSQLState())?UPSTREAM_TIMEOUT:UPSTREAM_UNAVAILABLE,"PostgreSQL search failed; check connectivity, grants and release readiness");}
+    }
+    /** Only the two fixed roles exist; each statement is a literal, so no value is ever formatted into SQL. */
+    private static String setRoleSql(String role) {
+        return switch(role){case "api_public"->"SET LOCAL ROLE api_public";case "api_counting"->"SET LOCAL ROLE api_counting";
+            default->throw new IllegalArgumentException("Unknown database role");};
+    }
+    private static String statementTimeoutSql(String role) {
+        return switch(role){case "api_public"->"SET LOCAL statement_timeout = '2s'";case "api_counting"->"SET LOCAL statement_timeout = '30s'";
+            default->throw new IllegalArgumentException("Unknown database role");};
     }
     private static ApiException invalid(String s){return new ApiException(UPSTREAM_INVALID_RESPONSE,s);}
     private static ApiException unavailable(String s){return new ApiException(UPSTREAM_UNAVAILABLE,s);}
