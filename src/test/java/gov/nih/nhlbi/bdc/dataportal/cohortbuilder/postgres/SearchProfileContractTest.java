@@ -35,13 +35,13 @@ class SearchProfileContractTest {
         assertThat(contract.select(true,Map.of("not",h)).stage()).isEqualTo(3);
         assertThat(contract.select(true,Map.of("and",List.of(h,Map.of("sex",List.of("MALE"))))).stage()).isEqualTo(4);
         assertThatThrownBy(()->contract.select(false,Map.of("sex",List.of("MALE")))).hasMessageContaining("unavailable");
-        for(int stage:List.of(0,1,5,6,99)) assertThatThrownBy(()->contract.selectStage(true,stage)).isInstanceOf(gov.nih.nhlbi.bdc.dataportal.cohortbuilder.shared.ApiException.class);
+        for(int stage:List.of(0,1,6,99)) assertThatThrownBy(()->contract.selectStage(true,stage)).isInstanceOf(gov.nih.nhlbi.bdc.dataportal.cohortbuilder.shared.ApiException.class);
     }
     @Test void policyChangesCannotSilentlyReleaseAnUnsupportedProfileOrPool() {
         ObjectNode policy=(ObjectNode)SearchProfileContract.resource("policy.json");
         var stage=(ObjectNode)policy.path("tiers").get(0).path("stages").get(2);
         stage.put("profile","ExactTotalsSummaryResponse");
-        assertThatThrownBy(()->new SearchProfileContract(policy).selectStage(false,2)).hasMessageContaining("Totals");
+        assertThatThrownBy(()->new SearchProfileContract(policy).selectStage(false,2)).hasMessageContaining("profile");
         stage.put("profile","TotalsSummaryResponse");stage.put("pool","api_counting");
         assertThatThrownBy(()->new SearchProfileContract(policy).selectStage(false,2)).hasMessageContaining("pool");
     }

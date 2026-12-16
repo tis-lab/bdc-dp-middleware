@@ -20,6 +20,7 @@ public final class SearchProfileContract {
     private static final SearchProfileContract DEFAULT = new SearchProfileContract(resource("policy.json"));
     private final JsonNode policy;
     private final JsonSchema totals;
+    private final JsonSchema breakdown;
 
     public record Selection(String tier, int stage, String pool, String profile) {
         public boolean live() { return pool.equals("api_counting"); }
@@ -31,6 +32,8 @@ public final class SearchProfileContract {
         this.policy = policy.deepCopy();
         totals = JsonSchemaFactory.getInstance(VersionFlag.V202012)
                 .getSchema(resource("TotalsSummaryResponse.json"));
+        breakdown = JsonSchemaFactory.getInstance(VersionFlag.V202012)
+                .getSchema(resource("BreakdownSummaryResponse.json"));
         if (minCount() < 1 || noiseMin() > 0 || noiseMax() < 0 || noiseMax() - (long) noiseMin() > 1000)
             throw new IllegalStateException("Unsupported disclosure count settings");
         JsonNode noise = policy.path("counting").path("noise");
@@ -115,10 +118,12 @@ public final class SearchProfileContract {
             for (JsonNode s : t.path("stages")) if (s.path("number").asInt(-1) == stage) selected = s;
         if (selected == null || !selected.path("available").asBoolean())
             throw bad("Search stage is unavailable for this access tier");
-        // Stage 5 needs a separate visualization contract and per-consent-group computation.
-        // Do not serve Totals while claiming to implement Breakdown or authorized exact scope.
-        if (stage < 2 || stage > 4 || !selected.path("profile").asText().equals("TotalsSummaryResponse"))
-            throw bad("This search implementation supports only Totals stages 2, 3 and 4");
+        String expected = stage == 5 ? "BreakdownSummaryResponse" : "TotalsSummaryResponse";
+        if (stage < 2 || stage > 5 || !selected.path("profile").asText().equals(expected))
+            throw bad("Unsupported summary profile for search stage");
+        if (stage == 5 && (!selected.path("charts").asText().equals("OBFUSCATED")
+                || !selected.path("below_min_count_listing").asText().equals("ALL_UNREPORTED_CONSENT_GROUPS")))
+            throw bad("Unsupported visualization disclosure settings");
         String pool = selected.path("pool").asText();
         if (!pool.equals("api_public") && !(authenticated && pool.equals("api_counting")))
             throw bad("Unsupported database pool for search stage");
@@ -145,9 +150,13 @@ public final class SearchProfileContract {
 
     /** Validate the entire internal response, not the client's partial GraphQL selection. */
     public void validate(Map<String,Object> response, Selection selection) {
-        if (!selection.profile().equals("TotalsSummaryResponse")) throw invalid();
+        JsonSchema validator = switch (selection.profile()) {
+            case "TotalsSummaryResponse" -> totals;
+            case "BreakdownSummaryResponse" -> breakdown;
+            default -> throw invalid();
+        };
         JsonNode document = JSON.valueToTree(response);
-        var violations = totals.validate(document);
+        var violations = validator.validate(document);
         if (!violations.isEmpty()) {
             // Keyword and location only: validator messages embed the rejected value.
             violations.stream().limit(5).forEach(v -> log.error("Summary Profile violation: keyword={} at {}",

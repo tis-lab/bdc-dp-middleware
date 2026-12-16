@@ -48,3 +48,49 @@ INSERT INTO hm.term_closure(release,ancestor,descendant) VALUES
 SELECT hm.create_release_partitions('closure-other');
 INSERT INTO hm.term_closure(release,ancestor,descendant) VALUES
  ('closure-other','TEST:condition-parent','MONDO:0005015');
+
+-- Visualization fixtures: every quartile has 40 participants, with two consent groups.
+SELECT hm.create_release_partitions('viz-test');
+INSERT INTO hm.participant_ordinal
+SELECT 'viz-test',n,'viz:participant:'||n,'study:visual',CASE WHEN n<=80 THEN 'group:A' ELSE 'group:B' END
+FROM generate_series(1,160)n;
+INSERT INTO hm.release_check SELECT 'viz-test',check_name,expected,actual,passed,checked_at
+FROM hm.release_check WHERE release='demo-test';
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,status,relationship)
+SELECT 'viz-test','condition-'||concept||'-'||n,'Condition','fixture',n,'age_at_event','TEST:C'||lpad(concept::text,2,'0'),'PRESENT','ONESELF'
+FROM generate_series(1,160)n CROSS JOIN generate_series(1,25)concept;
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,status,relationship)
+SELECT 'viz-test','family-'||n,'Condition','fixture',n,'age_at_event','TEST:family','PRESENT','NATURAL_MOTHER' FROM generate_series(1,160)n;
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,status)
+SELECT 'viz-test','absent-'||n,'Procedure','fixture',n,'age_at_event','TEST:absent','ABSENT' FROM generate_series(1,160)n;
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,status)
+SELECT 'viz-test','procedure-'||n,'Procedure','fixture',n,'age_at_event','TEST:procedure','PRESENT' FROM generate_series(1,160)n;
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,age_start_days,value_numeric,unit)
+SELECT 'viz-test','new-'||n,'MeasurementObservation','fixture',n,'age_at_observation','OMOP:4152194',20000,n,'mm[Hg]' FROM generate_series(1,160)n;
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,age_start_days,value_numeric,unit)
+SELECT 'viz-test','old-'||n,'MeasurementObservation','fixture',n,'age_at_observation','OMOP:4152194',19000,1000+n,'mm[Hg]' FROM generate_series(1,160)n;
+-- Readings that cannot place a participant: a bound (greater than 9999) is not an exact value and a reading with
+-- no unit has no scale. If either counted, the quartile cuts of the BP chart would move.
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,age_start_days,value_numeric,value_operator,unit)
+SELECT 'viz-test','bound-'||n,'MeasurementObservation','fixture',n,'age_at_observation','OMOP:4152194',21000,9999,'GREATER_THAN','mm[Hg]' FROM generate_series(1,160)n;
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,age_start_days,value_numeric,unit)
+SELECT 'viz-test','nounit-'||n,'MeasurementObservation','fixture',n,'age_at_observation','OMOP:4152194',22000,8888,NULL FROM generate_series(1,160)n;
+-- Each participant has two exact BP readings (n and 1000+n), so the cuts come from 320 readings and a participant
+-- is in two bins. A separate unit stays separate; equal measurements produce one open bin.
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,value_numeric,unit)
+SELECT 'viz-test','unit-'||n,'MeasurementObservation','fixture',n,'age_at_observation','OMOP:4152194',12,'kPa' FROM generate_series(1,160)n;
+-- A reading without a number is skipped and does not hide the numeric one beside it: HbA1c is 7 for everyone.
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,age_start_days,value_numeric,unit)
+SELECT 'viz-test','a1c-old-'||n,'MeasurementObservation','fixture',n,'age_at_observation','OMOP:4184637',19000,7,'%' FROM generate_series(1,160)n;
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,age_start_days,unit)
+SELECT 'viz-test','a1c-new-'||n,'MeasurementObservation','fixture',n,'age_at_observation','OMOP:4184637',20000,'%' FROM generate_series(1,160)n;
+-- A smaller condition-defined cohort proves all chart queries reuse the filter.
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,status,relationship)
+SELECT 'viz-test','subset-'||n,'Condition','fixture',n,'age_at_event','TEST:subset','PRESENT','ONESELF' FROM generate_series(1,80)n;
+-- Readings count whether or not they are timed, and repeats at one age all count (two readings each).
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,value_numeric,unit)
+SELECT 'viz-test','egfr-'||n||'-'||i,'MeasurementObservation','fixture',n,'age_at_observation','OMOP:37208635',60+i,'mL/min'
+FROM generate_series(1,160)n CROSS JOIN generate_series(1,2)i;
+INSERT INTO hm.event(release,source_record_id,source_class,source_file,ordinal,age_start_slot,concept,age_start_days,value_numeric,unit)
+SELECT 'viz-test','albumin-'||n||'-'||i,'MeasurementObservation','fixture',n,'age_at_observation','OBA:VT0002871',20000,30+i,'mg/L'
+FROM generate_series(1,160)n CROSS JOIN generate_series(1,2)i;

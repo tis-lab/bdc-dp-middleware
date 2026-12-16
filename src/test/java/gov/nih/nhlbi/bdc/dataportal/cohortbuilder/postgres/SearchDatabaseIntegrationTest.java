@@ -24,7 +24,7 @@ class SearchDatabaseIntegrationTest {
     static Map<String,Object> h(){return SearchFilterTest.condition("HP:0000822");}
     static Map<String,Object> d(){return SearchFilterTest.condition("MONDO:0005015");}
     int count(Map<String,Object> filter)throws Exception {
-        var compiled=SearchFilter.compile(filter);
+        var compiled=SearchFilter.compile(filter,"demo-test");
         try(var c=count.getConnection();var s=c.prepareStatement("SELECT count(*) FROM hm.participant_ordinal p WHERE p.release=? AND "+compiled.sql())) {
             s.setString(1,"demo-test");for(int i=0;i<compiled.parameters().size();i++)s.setObject(i+2,compiled.parameters().get(i));
             try(var r=s.executeQuery()){r.next();return r.getInt(1);}
@@ -68,7 +68,7 @@ class SearchDatabaseIntegrationTest {
         assertThat(response.get("studies").toString()).contains("name=study:one");
     }
     @Test void exclusionMeansNoPresentRecordIncludingMissingAndNonPresentEvidence()throws Exception {
-        var filter=SearchFilter.compile(Map.of("not",h()));
+        var filter=SearchFilter.compile(Map.of("not",h()),"demo-test");
         try(var c=count.getConnection();var q=c.prepareStatement("SELECT p.ordinal FROM hm.participant_ordinal p WHERE p.release=? AND "+filter.sql()+" ORDER BY p.ordinal")) {
             q.setString(1,"demo-test");for(int i=0;i<filter.parameters().size();i++)q.setObject(i+2,filter.parameters().get(i));
             var ordinals=new ArrayList<Integer>();try(var rows=q.executeQuery()){while(rows.next())ordinals.add(rows.getInt(1));}

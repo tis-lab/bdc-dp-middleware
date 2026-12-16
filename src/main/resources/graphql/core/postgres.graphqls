@@ -1,5 +1,5 @@
 extend type Query {
-  """Synthetic PostgreSQL search. Open route reads published rows; DP-Core authenticates /auth calls upstream."""
+  """Synthetic PostgreSQL search. Open reads published rows. Authenticated visualization focus selectors: condition-top-20, procedure-top-20, diabetes-labs. Do not mix selectors with CURIE focus. DP-Core authenticates /auth upstream."""
   search(filter: SearchFilterInput, focus: [ID!]): SummaryResponse
 }
 """Exactly one non-null field per node. Maximum 20 leaves and 3 group levels. Only release-scoped hm.term_closure expansion."""

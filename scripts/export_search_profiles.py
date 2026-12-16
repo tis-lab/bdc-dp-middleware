@@ -29,7 +29,7 @@ def artifacts():
             aliases[curie] = name
     for curie in ambiguous:
         del aliases[curie]
-    return {"observation-types.json": aliases, "policy.json": policy, "TotalsSummaryResponse.json": json_schema("TotalsSummaryResponse")}
+    return {"observation-types.json": aliases, "policy.json": policy, "TotalsSummaryResponse.json": json_schema("TotalsSummaryResponse"), "BreakdownSummaryResponse.json": json_schema("BreakdownSummaryResponse")}
 
 
 def main():
