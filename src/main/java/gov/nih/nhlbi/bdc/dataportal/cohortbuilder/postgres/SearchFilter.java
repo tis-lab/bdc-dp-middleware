@@ -10,8 +10,9 @@ public final class SearchFilter {
     private SearchFilter() {}
     public record Compiled(String sql, List<Object> parameters, List<String> publicTerms, Set<String> concepts, Map<String,String> classes) {}
     private static final Set<String> CLASSES=Set.of("Condition","Procedure","DrugExposure","MeasurementObservation");
-    public static Compiled compile(Map<String,Object> input) {
-        var state=new State();
+    /** The release is a bind parameter so the closure lookup does not depend on the outer row and is computed once. */
+    public static Compiled compile(Map<String,Object> input, String release) {
+        var state=new State(Objects.requireNonNull(release,"release"));
         String sql=input==null?"TRUE":state.node(input,0);
         List<String> terms=state.publicCompatible && state.concepts.size()<=2 ? state.concepts.stream().sorted().toList():null;
         return new Compiled(sql,List.copyOf(state.parameters),terms,Set.copyOf(state.concepts),Map.copyOf(state.classes));
@@ -54,6 +55,8 @@ public final class SearchFilter {
         final List<Object> parameters=new ArrayList<>(); final Set<String> concepts=new TreeSet<>();
         final Map<String,String> classes=new HashMap<>();
         int nodes,leaves; boolean publicCompatible=true;
+        final String release;
+        State(String release){this.release=release;}
         String node(Map<String,Object> m,int depth) {
             if(depth>3 || ++nodes>100)throw bad("Filter exceeds three nesting levels or 100 nodes");
             keys(m,"and","or","not","condition","event","measurement","age","sex","race","ethnicity");
@@ -123,8 +126,10 @@ public final class SearchFilter {
             if(!cls.equals("Condition") && leaf.get("relationship")!=null)throw bad("Relationship applies only to conditions");
             if(cls.equals("Procedure")&&status.equals("HISTORICAL"))throw bad("Procedure has no HISTORICAL status");
             if(cls.equals("MeasurementObservation")&&leaf.get("status")!=null)throw bad("Measurement status is unsupported");
-            parameters.add(cls);parameters.add(concept);parameters.add(concept);
-            String predicate="e.source_class=? AND (e.concept=? OR e.concept IN (SELECT tc.descendant FROM hm.term_closure tc WHERE tc.release=p.release AND tc.ancestor=?))";
+            // The closure subquery names no outer column (release is a parameter), so PostgreSQL evaluates it once as a
+            // hashed set. Correlating it to p.release made it run once per event row (245,000 times on one release).
+            parameters.add(cls);parameters.add(concept);parameters.add(release);parameters.add(concept);
+            String predicate="e.source_class=? AND (e.concept=? OR e.concept IN (SELECT tc.descendant FROM hm.term_closure tc WHERE tc.release=? AND tc.ancestor=?))";
             if(!cls.equals("MeasurementObservation")){parameters.add(status);predicate+=" AND e.status=?";}
             if(cls.equals("Condition")) {
                 if(!SearchEnums.relationships().contains(rel))throw bad("Invalid condition relationship");

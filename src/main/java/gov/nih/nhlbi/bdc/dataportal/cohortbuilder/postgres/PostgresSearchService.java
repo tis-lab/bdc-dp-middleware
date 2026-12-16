@@ -29,9 +29,10 @@ public class PostgresSearchService {
         this.published=published;this.counting=counting;this.metadata=metadata;this.settings=settings;
     }
     public Map<String,Object> search(Map<String,Object> input,List<String> requestedFocus,boolean countingRoute) {
-        var selection = profiles.select(countingRoute, input);
+        var visualizations = VisualizationSummary.selectors(requestedFocus);
+        var selection = visualizations.isEmpty() ? profiles.select(countingRoute, input) : profiles.selectStage(countingRoute, 5);
         final boolean liveRoute = selection.live();
-        var filter=SearchFilter.compile(input);var focus=SearchFilter.focus(requestedFocus);
+        var filter=SearchFilter.compile(input,settings.release());var focus=visualizations.isEmpty()?SearchFilter.focus(requestedFocus):List.<String>of();
         // Policy stage 1 stigmatizing_terms: SHOWN_NOT_FILTERABLE for the public and authenticated tiers. Such a
         // term may be listed by search but not used as a criterion or focus. Descendants reached through the
         // term closure are not expanded here; the list must name every concept to be blocked.
@@ -39,7 +40,7 @@ public class PostgresSearchService {
             if(settings.stigmatizingTerms().contains(concept))throw new ApiException(BAD_USER_INPUT,"This concept cannot be used as a filter or focus");
         if(!liveRoute&&filter.publicTerms()==null)throw new ApiException(BAD_USER_INPUT,"Open search supports only zero, one or two included terms joined by AND; use the DP-Core authenticated route for refinement");
         Map<String,Object> response=transaction(liveRoute?counting:published,liveRoute?"api_counting":"api_public",c->
-                liveRoute?live(c,filter,focus):published(c,filter,focus));
+                !visualizations.isEmpty()?visualize(c,filter,visualizations):liveRoute?live(c,filter,focus):published(c,filter,focus));
         enrich(response,filter.concepts(),focus,filter.classes());
         var normalized = normalizeResponse(response);
         // Last disclosure step: invalid output is never returned, even for a small GraphQL selection.
@@ -98,11 +99,18 @@ public class PostgresSearchService {
             for(Object child:map.values())validatePublic(child,depth+1);
         }else if(value instanceof List<?> list)for(Object child:list)validatePublic(child,depth+1);
     }
-    private Map<String,Object> live(Connection c,SearchFilter.Compiled filter,List<String> focus)throws SQLException {
+    private Map<String,Object> visualize(Connection c, SearchFilter.Compiled filter, Set<String> selectors) throws SQLException {
+        checkRelease(c);
+        return new VisualizationSummary(settings).build(c, filter, selectors);
+    }
+    private void checkRelease(Connection c) throws SQLException {
         Set<String> passed=new HashSet<>();
         rows(c,"SELECT check_name,passed FROM hm.release_check WHERE release=?",List.of(settings.release()),r->{
             if(!r.getBoolean(2))throw unavailable("Release has failed validation checks");passed.add(r.getString(1));});
         if(!passed.containsAll(CHECKS))throw unavailable("Release validation is incomplete");
+    }
+    private Map<String,Object> live(Connection c,SearchFilter.Compiled filter,List<String> focus)throws SQLException {
+        checkRelease(c);
         String cohort="WITH selected AS (SELECT p.release,p.ordinal,p.research_study_id FROM hm.participant_ordinal p WHERE p.release=? AND "+filter.sql()+") ";
         List<Object> params=new ArrayList<>();params.add(settings.release());params.addAll(filter.parameters());
         BitSet all=new BitSet();Map<String,BitSet> studies=new TreeMap<>();
@@ -241,10 +249,19 @@ public class PostgresSearchService {
         try(Connection c=ds.getConnection()) {
             c.setReadOnly(true);c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);c.setAutoCommit(false);
             try {
-                try(Statement s=c.createStatement()){s.execute("SET LOCAL ROLE "+role);s.execute("SET LOCAL statement_timeout = '"+(role.equals("api_public")?2:30)+"s'");}
+                try(Statement s=c.createStatement()){s.execute(setRoleSql(role));s.execute(statementTimeoutSql(role));}
                 T result=work.run(c);c.commit();return result;
             }catch(SQLException|RuntimeException e){try{c.rollback();}catch(SQLException rollback){e.addSuppressed(rollback);}throw e;}
         }catch(SQLException e){throw new ApiException("57014".equals(e.getSQLState())?UPSTREAM_TIMEOUT:UPSTREAM_UNAVAILABLE,"PostgreSQL search failed; check connectivity, grants and release readiness");}
+    }
+    /** Only the two fixed roles exist; each statement is a literal, so no value is ever formatted into SQL. */
+    private static String setRoleSql(String role) {
+        return switch(role){case "api_public"->"SET LOCAL ROLE api_public";case "api_counting"->"SET LOCAL ROLE api_counting";
+            default->throw new IllegalArgumentException("Unknown database role");};
+    }
+    private static String statementTimeoutSql(String role) {
+        return switch(role){case "api_public"->"SET LOCAL statement_timeout = '2s'";case "api_counting"->"SET LOCAL statement_timeout = '30s'";
+            default->throw new IllegalArgumentException("Unknown database role");};
     }
     private static ApiException invalid(String s){return new ApiException(UPSTREAM_INVALID_RESPONSE,s);}
     private static ApiException unavailable(String s){return new ApiException(UPSTREAM_UNAVAILABLE,s);}

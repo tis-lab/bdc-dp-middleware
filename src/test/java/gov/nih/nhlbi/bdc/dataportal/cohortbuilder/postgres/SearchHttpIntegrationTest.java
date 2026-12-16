@@ -50,6 +50,13 @@ class SearchHttpIntegrationTest {
                 assertThat(json.readTree(forbidden.body()).has("errors")).isTrue();
                 assertThat(json.readTree(forbidden.body()).has("data")).isFalse();
             }
+            String visual=json.writeValueAsString(Map.of("query",
+                    "{ search(focus:[\"condition-top-20\",\"diabetes-labs\"]) { count_status studies { research_study consent_group count_status participant_count } summary { measurements { bin_unit values { bin_low bin_high participant_count count_status } } } } }"));
+            for(String path:List.of("/api/cb/open/query","/api/cb/auth/query")) {
+                var visualResult=http.send(HttpRequest.newBuilder(URI.create(base+path)).header("Content-Type","application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(visual)).build(),HttpResponse.BodyHandlers.ofString());
+                assertThat(json.readTree(visualResult.body()).has("errors")).as(visualResult.body()).isEqualTo(path.contains("/open/"));
+            }
             // Invalid stored counts must fail even if the client asks only for release.
             String invalidPublished=json.writeValueAsString(Map.of("query",
                 "{ search(filter:{and:[{condition:{concept:\"HP:0000822\"}},{condition:{concept:\"MONDO:0005015\"}}]}) { release } }"));

@@ -59,10 +59,12 @@ public class ReleaseConceptCheck implements ApplicationRunner {
         if (!badStatus.isEmpty()) problems.add(badStatus.size() + " class|status value(s) outside the schema enum: " + shown(badStatus));
 
         Set<String> relationships = SearchProfileContract.schemaEnum("FamilyRelationshipEnum");
+        // Stored codes are mapped to enum names here, with the same aliases the search uses in SQL.
         List<String> badRelationship = counting.queryForList(
-                "SELECT DISTINCT " + SearchEnums.expression("relationship", "relationship") + " FROM hm.event "
-                        + "WHERE release = ? AND source_class = 'Condition' AND relationship IS NOT NULL ORDER BY 1", String.class, release)
-                .stream().filter(r -> !relationships.contains(r)).toList();
+                "SELECT DISTINCT relationship FROM hm.event WHERE release = ? AND source_class = 'Condition' "
+                        + "AND relationship IS NOT NULL ORDER BY 1", String.class, release)
+                .stream().map(r -> SearchEnums.canonical("relationship", r)).distinct().sorted()
+                .filter(r -> !relationships.contains(r)).toList();
         if (!badRelationship.isEmpty()) problems.add(badRelationship.size() + " condition relationship value(s) outside the schema enum: " + shown(badRelationship));
 
         if (problems.isEmpty()) {

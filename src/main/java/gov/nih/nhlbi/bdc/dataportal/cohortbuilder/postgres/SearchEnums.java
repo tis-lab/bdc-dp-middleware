@@ -30,6 +30,20 @@ final class SearchEnums {
                 Map.entry("OMOP:45884467","ONESELF")));
     static java.util.Set<String> values(String kind) { return java.util.Set.copyOf(ALIASES.get(kind).values()); }
     static java.util.Set<String> relationships() { return java.util.Set.of("ONESELF","NATURAL_PARENT","NATURAL_FATHER","NATURAL_MOTHER","NATURAL_SIBLING","NATURAL_BROTHER","NATURAL_SISTER","NATURAL_CHILD","BLOOD_RELATIVE"); }
+    /** The enum name for a stored code, or the value unchanged: the Java counterpart of {@link #expression}. */
+    static String canonical(String kind, String value) {
+        var aliases = ALIASES.get(kind);
+        if (aliases == null) throw new IllegalArgumentException("Unknown enum kind");
+        return aliases.getOrDefault(value, value);
+    }
+    /** Every stored code that means the named enum value, the name itself included, for binding as one array parameter. */
+    static String[] storedValues(String kind, String name) {
+        var aliases = ALIASES.get(kind);
+        if (aliases == null) throw new IllegalArgumentException("Unknown enum kind");
+        return java.util.stream.Stream.concat(java.util.stream.Stream.of(name),
+                aliases.entrySet().stream().filter(e -> e.getValue().equals(name)).map(Map.Entry::getKey))
+                .distinct().sorted().toArray(String[]::new);
+    }
     static String expression(String kind, String column) {
         var aliases = ALIASES.get(kind);
         if (aliases == null) throw new IllegalArgumentException("Unknown enum kind");

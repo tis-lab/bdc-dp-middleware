@@ -128,3 +128,11 @@ Study titles now appear in `studies { research_study name count_status }`. `rese
 A retired release is not served: the search fails as unavailable until the configured release is an active one.
 
 Measurement `observation_type` follows the schema enum, for example `BP_SYSTOLIC`, not the OMOP meaning `OMOP:4152194`. Filters and focus continue to use CURIEs. Only unambiguous schema meanings are converted. Unknown or ambiguous meanings require model/data alignment before that response can be released. Drug summaries include required `exposure_status` and are grouped by concept and status.
+
+## Authenticated MVP visualizations
+
+Use the existing `search` query with reserved focus selectors `condition-top-20`, `procedure-top-20`, and/or `diabetes-labs` on `/api/cb/auth/query`.
+The filter still defines the cohort. Do not add a stage parameter or mix these selectors with concept CURIE focus in the same request. Public visualization requests are rejected.
+
+See [Visualization summaries](visualization-summary.md) for the full GraphQL query, variables, consent-group fields, ranking, which readings count and quartile behavior.
+Counts are policy-protected distinct participants, never event counts. Render missing or protected distributions as unavailable, not zero; repeated measurements and mixed units must not be combined on the client.

@@ -52,7 +52,7 @@ type SummaryResponse {
   min_count: Count!
   terms: TermDictionary!
   relations: [TermRelation!]!
-  research_studies: [ResearchStudy!]!
+  research_studies: [ResearchStudy!]
   studies: [StudySummary!]!
   summary: SummaryFacets!
   suppressed_study_count: Count
@@ -84,6 +84,7 @@ type ResearchStudy {
 scalar TermDictionary
 
 type StudySummary {
+  consent_group: String
   count_mode: CountMode
   count_status: CountStatus
 
@@ -93,6 +94,7 @@ type StudySummary {
 }
 
 type StudyContribution {
+  consent_group: String
   count_mode: CountMode
   count_status: CountStatus
 
