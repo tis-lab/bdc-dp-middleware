@@ -1,7 +1,5 @@
 # MVP visualization summaries
 
-This document describes the decisions behind this feature, what it deliberately does not do, and what must be true of the data.
-
 The existing `search(filter, focus)` query returns fixed visualization slices for the cohort selected by `filter`. Send visualization requests to `/api/cb/auth/query`. Public requests are refused before querying PostgreSQL.
 
 ## Request
