@@ -94,6 +94,13 @@ public final class SearchFilter {
                 Integer lower = ageDays(leaf.get("gteDays"));
                 Integer upper = ageDays(leaf.get("ltDays"));
                 if (lower != null && upper != null && lower >= upper) throw bad("Invalid age range");
+                // Policy numeric_ranges: MIN_ONE_BIN. A range is free-form but at least one age bin wide; an open
+                // end may start no later than the open-ended bin. Width comes from the policy's age facet bins.
+                var bins = SearchProfileContract.current().ageBins();
+                boolean tooNarrow = lower != null && upper != null ? upper - lower < bins.widthDays()
+                        : upper != null ? upper < bins.widthDays() : lower > bins.openEndedFromDays();
+                if (tooNarrow) throw bad("Age ranges must span at least one " + bins.widthDays() / 365 + "-year bin ("
+                        + bins.widthDays() + " days); an open-ended range may start no later than day " + bins.openEndedFromDays());
                 String predicate = "a.age_at_index_days IS NOT NULL";
                 if (lower != null) { predicate += " AND a.age_at_index_days>=?"; parameters.add(lower); }
                 if (upper != null) { predicate += " AND a.age_at_index_days<?"; parameters.add(upper); }

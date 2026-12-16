@@ -1,0 +1,327 @@
+{
+  "counting": {
+    "identity_rule": "Participant",
+    "min_count": 10,
+    "noise": {
+      "distribution": "UNIFORM_INTEGER",
+      "max": 3,
+      "min": -3,
+      "seed_function": "HMAC_SHA256",
+      "seed_inputs": [
+        "RELEASE",
+        "MATCHED_PARTICIPANTS"
+      ]
+    },
+    "record_count_scope": "EXACT_SCOPE_ONLY",
+    "releases": {
+      "retired_release_tiers": [
+        "authorized"
+      ]
+    },
+    "suppression": {
+      "fallback": "WITHHOLD_PARENT",
+      "method": "REMAINDER",
+      "withhold_order": "SMALLEST_FIRST"
+    },
+    "totals": {
+      "include_below_min_count_studies": true,
+      "method": "UNION_THEN_OBFUSCATE"
+    }
+  },
+  "eligibility": [
+    {
+      "consent_modifier": "COL",
+      "discovery_counts": "ALLOW",
+      "exact_counts": "DENY",
+      "sharing": "DENY"
+    },
+    {
+      "consent_modifier": "GSO",
+      "discovery_counts": "REVIEW",
+      "exact_counts": "DENY",
+      "sharing": "REVIEW"
+    },
+    {
+      "consent_modifier": "NPUNCU",
+      "discovery_counts": "ALLOW",
+      "exact_counts": "ALLOW",
+      "sharing": "REVIEW"
+    }
+  ],
+  "facets": [
+    {
+      "enum": "SexEnum",
+      "name": "sex",
+      "slot": "Demography.sex",
+      "values": "ENUM"
+    },
+    {
+      "enum": "RaceEnum",
+      "name": "race",
+      "slot": "Demography.race",
+      "values": "ENUM"
+    },
+    {
+      "enum": "EthnicityEnum",
+      "name": "ethnicity",
+      "slot": "Demography.ethnicity",
+      "values": "ENUM"
+    },
+    {
+      "bins": {
+        "open_ended_from": 90,
+        "width_years": 10
+      },
+      "computed_from": "ParticipantAttribute.age_at_baseline_days",
+      "name": "age",
+      "slot": "Participant.age_at_index",
+      "values": "BINNED"
+    }
+  ],
+  "overview": {
+    "facets": [
+      "sex",
+      "race",
+      "ethnicity",
+      "age"
+    ],
+    "obfuscation": "GLOBAL",
+    "recompute_on": [
+      "RELEASE",
+      "ELIGIBILITY_CHANGE"
+    ],
+    "studies": "LISTED_FROM_CATALOG",
+    "study_count": "EXACT",
+    "study_denominators": "NONE"
+  },
+  "policy_version": 2,
+  "public_summary": {
+    "facets": [
+      "sex",
+      "race",
+      "ethnicity",
+      "age"
+    ]
+  },
+  "status": "draft",
+  "tiers": [
+    {
+      "accountability": "NONE",
+      "limits": [
+        {
+          "amount": 60,
+          "keyed_by": "NETWORK_ADDRESS",
+          "limit_type": "RATE_LIMIT",
+          "period": "MINUTE",
+          "unit": "REQUESTS"
+        }
+      ],
+      "name": "public",
+      "overlap_check": {
+        "on_match": "WITHHOLD",
+        "scope": "GLOBAL"
+      },
+      "stages": [
+        {
+          "available": false,
+          "number": 0,
+          "pool": "none",
+          "profile": "none"
+        },
+        {
+          "available": true,
+          "number": 1,
+          "pool": "api_search",
+          "profile": "none",
+          "stigmatizing_terms": "SHOWN_NOT_FILTERABLE"
+        },
+        {
+          "available": true,
+          "number": 2,
+          "pool": "api_public",
+          "profile": "TotalsSummaryResponse"
+        },
+        {
+          "available": true,
+          "max_terms": 2,
+          "number": 3,
+          "operators": [
+            "all"
+          ],
+          "pool": "api_public",
+          "profile": "TotalsSummaryResponse"
+        },
+        {
+          "available": false,
+          "number": 4,
+          "pool": "none",
+          "profile": "none"
+        },
+        {
+          "available": false,
+          "number": 5,
+          "pool": "none",
+          "profile": "none"
+        },
+        {
+          "available": true,
+          "number": 6,
+          "pool": "none",
+          "profile": "none",
+          "provisioning": "ACCESS_INFORMATION"
+        }
+      ]
+    },
+    {
+      "accountability": "RAS_ACCOUNT",
+      "limits": [
+        {
+          "amount": 500,
+          "keyed_by": "ACCOUNT",
+          "limit_type": "QUERY_BUDGET",
+          "period": "DAY",
+          "unit": "QUERY_UNITS"
+        }
+      ],
+      "name": "authenticated",
+      "overlap_check": {
+        "on_match": "REFUSE",
+        "scope": "PER_ACCOUNT"
+      },
+      "stages": [
+        {
+          "available": true,
+          "number": 0,
+          "pool": "none",
+          "profile": "none"
+        },
+        {
+          "available": true,
+          "number": 1,
+          "pool": "api_search",
+          "profile": "none",
+          "stigmatizing_terms": "SHOWN_NOT_FILTERABLE"
+        },
+        {
+          "available": true,
+          "number": 2,
+          "pool": "api_public",
+          "profile": "TotalsSummaryResponse"
+        },
+        {
+          "available": true,
+          "max_nesting": 3,
+          "max_terms": 20,
+          "number": 3,
+          "operators": [
+            "all",
+            "any",
+            "none"
+          ],
+          "pool": "api_counting",
+          "profile": "TotalsSummaryResponse"
+        },
+        {
+          "available": true,
+          "number": 4,
+          "numeric_ranges": "MIN_ONE_BIN",
+          "pool": "api_counting",
+          "profile": "TotalsSummaryResponse",
+          "temporal_windows": {
+            "min_days": 30
+          }
+        },
+        {
+          "available": true,
+          "below_min_count_listing": "ALL_UNREPORTED_CONSENT_GROUPS",
+          "charts": "OBFUSCATED",
+          "number": 5,
+          "pool": "api_counting",
+          "profile": "BreakdownSummaryResponse"
+        },
+        {
+          "available": true,
+          "number": 6,
+          "pool": "none",
+          "profile": "none",
+          "provisioning": "PREFILLED_ACCESS_REQUEST"
+        }
+      ]
+    },
+    {
+      "accountability": "RAS_ACCOUNT_WITH_VISAS",
+      "exact_scope": "ENTITLED_AND_ELIGIBLE",
+      "limits": [
+        {
+          "draws_on": "authenticated",
+          "exempt_within_exact_scope": true,
+          "limit_type": "QUERY_BUDGET"
+        }
+      ],
+      "name": "authorized",
+      "overlap_check": {
+        "on_match": "REFUSE",
+        "scope": "PER_ACCOUNT"
+      },
+      "relaxed_queries_outside_scope": "EXCLUDED",
+      "stages": [
+        {
+          "available": true,
+          "number": 0,
+          "pool": "none",
+          "profile": "none"
+        },
+        {
+          "available": true,
+          "number": 1,
+          "pool": "api_search",
+          "profile": "none",
+          "stigmatizing_terms": "FILTERABLE_WITHIN_EXACT_SCOPE"
+        },
+        {
+          "available": true,
+          "number": 2,
+          "pool": "api_counting",
+          "profile": "ExactTotalsSummaryResponse"
+        },
+        {
+          "available": true,
+          "max_nesting": 3,
+          "max_terms": 20,
+          "number": 3,
+          "operators": [
+            "all",
+            "any",
+            "none"
+          ],
+          "pool": "api_counting",
+          "profile": "ExactTotalsSummaryResponse"
+        },
+        {
+          "available": true,
+          "number": 4,
+          "numeric_ranges": "RELAXED_WITHIN_EXACT_SCOPE",
+          "pool": "api_counting",
+          "profile": "ExactTotalsSummaryResponse",
+          "temporal_windows": {
+            "min_days": 30
+          }
+        },
+        {
+          "available": true,
+          "charts": "EXACT_WITHIN_EXACT_SCOPE",
+          "number": 5,
+          "pool": "api_counting",
+          "profile": "ExactBreakdownSummaryResponse"
+        },
+        {
+          "available": true,
+          "number": 6,
+          "pool": "none",
+          "profile": "none",
+          "provisioning": "SHARE_AND_ACCESS_REQUEST"
+        }
+      ]
+    }
+  ]
+}

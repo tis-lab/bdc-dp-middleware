@@ -2,6 +2,7 @@ package gov.nih.nhlbi.bdc.dataportal.cohortbuilder.postgres;
 
 import java.sql.*;
 import java.util.*;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -18,6 +19,7 @@ import static gov.nih.nhlbi.bdc.dataportal.cohortbuilder.shared.ApiException.Cod
 public class PostgresSearchService {
     private final DataSource published, counting, metadata;
     private final SearchSettings settings;
+    private final SearchProfileContract profiles = SearchProfileContract.current();
     private final JsonMapper json=JsonMapper.builder().build();
     private static final List<String> CHECKS=List.of("participant_count","null_status","relationship_unmapped",
         "demography_conflict","baseline_coverage","unit_inconsistent","unit_missing","quantity_value_conflict","enum_value_invalid","public_facets","overview_row");
@@ -27,18 +29,28 @@ public class PostgresSearchService {
         this.published=published;this.counting=counting;this.metadata=metadata;this.settings=settings;
     }
     public Map<String,Object> search(Map<String,Object> input,List<String> requestedFocus,boolean countingRoute) {
-        final boolean liveRoute = countingRoute && input != null;
+        var selection = profiles.select(countingRoute, input);
+        final boolean liveRoute = selection.live();
         var filter=SearchFilter.compile(input);var focus=SearchFilter.focus(requestedFocus);
-        if(!countingRoute&&filter.publicTerms()==null)throw new ApiException(BAD_USER_INPUT,"Open search supports only zero, one or two included terms joined by AND; use the DP-Core authenticated route for refinement");
+        // Policy stage 1 stigmatizing_terms: SHOWN_NOT_FILTERABLE for the public and authenticated tiers. Such a
+        // term may be listed by search but not used as a criterion or focus. Descendants reached through the
+        // term closure are not expanded here; the list must name every concept to be blocked.
+        for(String concept:Stream.concat(filter.concepts().stream(),focus.stream()).toList())
+            if(settings.stigmatizingTerms().contains(concept))throw new ApiException(BAD_USER_INPUT,"This concept cannot be used as a filter or focus");
+        if(!liveRoute&&filter.publicTerms()==null)throw new ApiException(BAD_USER_INPUT,"Open search supports only zero, one or two included terms joined by AND; use the DP-Core authenticated route for refinement");
         Map<String,Object> response=transaction(liveRoute?counting:published,liveRoute?"api_counting":"api_public",c->
                 liveRoute?live(c,filter,focus):published(c,filter,focus));
         enrich(response,filter.concepts(),focus,filter.classes());
-        return normalizeResponse(response);
+        var normalized = normalizeResponse(response);
+        // Last disclosure step: invalid output is never returned, even for a small GraphQL selection.
+        profiles.validate(normalized, selection);
+        return normalized;
     }
     @SuppressWarnings("unchecked") private static Map<String,Object> normalizeResponse(Map<String,Object> response) { return (Map<String,Object>) normalize(response, ""); }
     private static Object normalize(Object value,String field) {
         if(value instanceof Map<?,?> map){Map<String,Object> result=new LinkedHashMap<>();map.forEach((k,v)->result.put(k.toString(),normalize(v,k.toString())));return result;}
         if(value instanceof List<?> list)return list.stream().map(v->normalize(v,field)).toList();
+        if(value instanceof String s && field.equals("observation_type")) return SearchProfileContract.observationType(s);
         if(value instanceof Number n && (field.endsWith("_count")||field.equals("min_count")))return new java.math.BigDecimal(n.toString()).toBigIntegerExact();
         if(value instanceof Number n && (field.equals("bin_low")||field.equals("bin_high")))return new java.math.BigDecimal(n.toString());
         return value;
@@ -46,7 +58,7 @@ public class PostgresSearchService {
     private Map<String,Object> base(List<String> focus) {
         Map<String,Object> response=new LinkedHashMap<>();
         response.put("release",settings.release());response.put("focus",focus);response.put("filter",List.of());
-        response.put("min_count",DemoDisclosure.MIN_COUNT);response.put("terms",Map.of());response.put("relations",List.of());
+        response.put("min_count",profiles.minCount());response.put("terms",Map.of());response.put("relations",List.of());
         response.put("research_studies",List.of());response.put("studies",List.of());response.put("summary",Map.of());return response;
     }
     private Map<String,Object> published(Connection c,SearchFilter.Compiled filter,List<String> focus)throws SQLException {
@@ -73,7 +85,7 @@ public class PostgresSearchService {
     }
     private static final Set<String> PUBLIC_KEYS=Set.of("participants","demographics","conditions","procedures","drug_exposures","measurements",
         "id","summarized_slot","participant_count","count_mode","count_status","sex","race","ethnicity","bin_low","bin_high","bin_unit",
-        "condition_concept","condition_status","relationship_to_participant","procedure_concept","procedure_status","drug_concept","observation_type","values");
+        "condition_concept","condition_status","relationship_to_participant","procedure_concept","procedure_status","drug_concept","exposure_status","observation_type","values");
     private static void validatePublic(Object value,int depth) {
         if(depth>8)throw invalid("Published facets exceed nesting limit");
         if(value instanceof Map<?,?> map) {
@@ -112,18 +124,22 @@ public class PostgresSearchService {
                 });
             if(!values.isEmpty())cells.add(new Cell("demographics",id("demography",slot),Map.of("summarized_slot",slot),recorded,values));
         }
-        String focusSql=focus.isEmpty()?"":" AND e.concept IN ("+String.join(",",Collections.nCopies(focus.size(),"?"))+")";
-        List<Object> args=new ArrayList<>(params);args.addAll(focus);
+        // Focus is applied after suppression (below), so the disclosure decision for a cell never depends on
+        // whether the caller asked for focus. max-cells therefore bounds the whole facet set, not the focused part.
         Map<String,Cell> roots=new LinkedHashMap<>();int[] facetRows={0};
         rows(c,cohort+"SELECT e.source_class,e.concept,e.status,"+SearchEnums.expression("relationship","e.relationship")+" AS relationship,array_agg(DISTINCT s.ordinal ORDER BY s.ordinal) members "
-            +"FROM selected s JOIN hm.event e ON e.release=s.release AND e.ordinal=s.ordinal WHERE e.concept<>'N/A' AND e.source_class IN ('Condition','Procedure','DrugExposure','MeasurementObservation')"+focusSql
-            +" GROUP BY e.source_class,e.concept,e.status,"+SearchEnums.expression("relationship","e.relationship")+" ORDER BY e.source_class,e.concept,e.status,relationship LIMIT "+(settings.maxCells()+1),args,r->{
+            +"FROM selected s JOIN hm.event e ON e.release=s.release AND e.ordinal=s.ordinal WHERE e.concept<>'N/A' AND e.source_class IN ('Condition','Procedure','DrugExposure','MeasurementObservation')"
+            +" GROUP BY e.source_class,e.concept,e.status,"+SearchEnums.expression("relationship","e.relationship")+" ORDER BY e.source_class,e.concept,e.status,relationship LIMIT "+(settings.maxCells()+1),params,r->{
                 if(++facetRows[0]>settings.maxCells())throw invalid("Synthetic facet limit exceeded; narrow the query");
                 String cls=r.getString(1),concept=r.getString(2),status=r.getString(3),relationship=r.getString(4);
                 String facet=switch(cls){case "Condition"->"conditions";case "Procedure"->"procedures";case "DrugExposure"->"drug_exposures";default->"measurements";};
                 String field=switch(cls){case "Condition"->"condition_concept";case "Procedure"->"procedure_concept";case "DrugExposure"->"drug_concept";default->"observation_type";};
-                BitSet members=members(r.getArray(5));String key=cls+"|"+concept;
-                Cell root=roots.computeIfAbsent(key,k->new Cell(facet,id(cls,concept),Map.of(field,concept),new BitSet(),new ArrayList<>()));
+                BitSet members=members(r.getArray(5));String key=cls+"|"+concept+(cls.equals("DrugExposure")?"|"+status:"");
+                Map<String,Object> rootFields = new LinkedHashMap<>();
+                rootFields.put(field, concept);
+                if (cls.equals("DrugExposure")) rootFields.put("exposure_status", status);
+                String rootId = cls.equals("DrugExposure") ? id(cls,concept,status) : id(cls,concept);
+                Cell root=roots.computeIfAbsent(key,k->new Cell(facet,rootId,rootFields,new BitSet(),new ArrayList<>()));
                 root.members.or(members);
                 if(cls.equals("Condition")||cls.equals("Procedure")) {
                     Map<String,Object> fields=new LinkedHashMap<>();fields.put(field,concept);fields.put(cls.equals("Condition")?"condition_status":"procedure_status",status);
@@ -135,20 +151,32 @@ public class PostgresSearchService {
         cells.addAll(roots.values());
         List<BitSet> populations=new ArrayList<>();populations.add(all);
         for(Cell cell:cells){populations.add(cell.members);cell.children.forEach(v->populations.add(v.members));}
-        var released=new DemoDisclosure(settings.release(),settings.noiseKey()).release(populations);
+        // Parent/part groups for complementary suppression. A demographic facet sits under the whole cohort,
+        // so its implied "not recorded" part (cohort minus the values shown) is protected as well.
+        List<DemoDisclosure.Group> groups=new ArrayList<>();
+        for(Cell cell:cells) if(!cell.children.isEmpty()) {
+            List<BitSet> parts=cell.children.stream().map(child->child.members).toList();
+            groups.add(new DemoDisclosure.Group(cell.members,parts));
+            if(cell.facet.equals("demographics")){
+                groups.add(new DemoDisclosure.Group(all,List.of(cell.members)));
+                groups.add(new DemoDisclosure.Group(all,parts));
+            }
+        }
+        var released=new DemoDisclosure(settings.release(),settings.noiseKey()).release(populations,groups);
         Map<String,Object> response=base(focus);response.putAll(released.get(all));
-        response.put("studies",studies.entrySet().stream().filter(e->e.getValue().cardinality()>=DemoDisclosure.MIN_COUNT)
+        response.put("studies",studies.entrySet().stream().filter(e->e.getValue().cardinality()>=profiles.minCount())
             .map(e->Map.of("research_study",e.getKey(),"count_status","LISTED")).toList());
-        response.put("suppressed_study_count",studies.values().stream().filter(v->v.cardinality()<DemoDisclosure.MIN_COUNT).count());
+        response.put("suppressed_study_count",studies.values().stream().filter(v->v.cardinality()<profiles.minCount()).count());
         Map<String,List<Map<String,Object>>> facets=new LinkedHashMap<>();
-        if("REPORTED".equals(response.get("count_status")))for(Cell cell:cells)facets.computeIfAbsent(cell.facet,k->new ArrayList<>()).add(cell.render(released));
+        if("REPORTED".equals(response.get("count_status")))for(Cell cell:cells)if(cell.inFocus(focus))facets.computeIfAbsent(cell.facet,k->new ArrayList<>()).add(cell.render(released));
         response.put("summary",facets);return response;
     }
     @SuppressWarnings("unchecked") private void enrich(Map<String,Object> response,Set<String> filterConcepts,List<String> focus,Map<String,String> expectedClasses) {
         Set<String> concepts=new TreeSet<>(filterConcepts);concepts.addAll(focus);collectConcepts(response.get("summary"),concepts);
         transaction(metadata,"api_public",c->{
-            boolean[] found={false};rows(c,"SELECT release FROM catalog.release WHERE release=?",List.of(settings.release()),r->found[0]=true);
-            if(!found[0])throw unavailable("Configured release is missing from metadata");
+            String[] status={null};rows(c,"SELECT status FROM catalog.release WHERE release=?",List.of(settings.release()),r->status[0]=r.getString(1));
+            if(status[0]==null)throw unavailable("Configured release is missing from metadata");
+            requireServable(status[0]);
             // Synthetic mode deliberately does not represent loading metadata as a governed active release.
             Map<String,SummaryTerm> terms=new TreeMap<>();
             for(String curie:concepts)terms.put(curie,new SummaryTerm(curie,null,null,List.of()));
@@ -167,8 +195,21 @@ public class PostgresSearchService {
                     Map<String,Object> study=new LinkedHashMap<>();study.put("id",r.getString(1));if(r.getString(2)!=null)study.put("name",r.getString(2));study.put("principal_investigator",List.of());descriptions.add(study);
                 });}finally{ids.free();}
             }
-            response.put("research_studies",descriptions);return null;
+            // catalog.study supplies a title, not all mandatory BDCHM ResearchStudy fields.
+            // Preserve labels on listed studies; omit incomplete ResearchStudy objects.
+            Map<String,Object> names = new HashMap<>();
+            descriptions.forEach(d -> { if(d.containsKey("name")) names.put(d.get("id").toString(),d.get("name")); });
+            response.put("studies", listed.stream().map(s -> {
+                var entry = new LinkedHashMap<String,Object>(s);
+                if(names.containsKey(s.get("research_study"))) entry.put("name",names.get(s.get("research_study")));
+                return entry;
+            }).toList());
+            response.remove("research_studies");return null;
         });
+    }
+    /** Policy: public and authenticated users query the active release only; a retired release serves nobody here. */
+    static void requireServable(String releaseStatus) {
+        if("retired".equals(releaseStatus))throw unavailable("Configured release is retired; only the active release can be queried");
     }
     private static void collectConcepts(Object v,Set<String> into) {
         if(v instanceof Map<?,?> m){for(String field:List.of("condition_concept","procedure_concept","drug_concept","observation_type"))if(m.get(field) instanceof String s)into.add(s);m.values().forEach(child->collectConcepts(child,into));}
@@ -180,6 +221,13 @@ public class PostgresSearchService {
     }
     private static String id(String... parts){return "urn:bdc:summary:"+UUID.nameUUIDFromBytes(String.join("|",Arrays.stream(parts).map(s->s==null?"":s).toList()).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
     private record Cell(String facet,String id,Map<String,Object> fields,BitSet members,List<Cell> children) {
+        /** Demographic cells always show; event cells show when no focus is given or their concept is focused. */
+        boolean inFocus(List<String> focus){
+            if(focus.isEmpty()||facet.equals("demographics"))return true;
+            for(String field:List.of("condition_concept","procedure_concept","drug_concept","observation_type"))
+                if(fields.get(field) instanceof String concept&&focus.contains(concept))return true;
+            return false;
+        }
         Map<String,Object> render(Map<BitSet,Map<String,Object>> released){Map<String,Object> result=new LinkedHashMap<>(fields);result.values().removeIf(Objects::isNull);result.put("id",id);result.putAll(released.get(members));
             if(!children.isEmpty())result.put("values",children.stream().map(c->c.render(released)).toList());return result;}
     }

@@ -24,18 +24,29 @@ class SearchFilterTest {
         assertThat(f.sql()).startsWith("EXISTS");assertThat(f.parameters()).contains("ABSENT");assertThat(f.publicTerms()).isNull();
     }
     @Test void ageUsesIndexDaysWithoutFallback() {
-        var f=SearchFilter.compile(Map.of("age",Map.of("gteDays",100,"ltDays",200)));
-        assertThat(f.parameters()).containsExactly(100,200);
+        var f=SearchFilter.compile(Map.of("age",Map.of("gteDays",100,"ltDays",3750)));
+        assertThat(f.parameters()).containsExactly(100,3750);
         assertThat(f.sql()).contains("a.age_at_index_days>=?", "a.age_at_index_days<?").doesNotContain("baseline", "coalesce");
         assertThat(f.publicTerms()).isNull();
         assertThat(SearchFilter.compile(Map.of("age",Map.of("gteDays",0))).parameters()).containsExactly(0);
-        assertThat(SearchFilter.compile(Map.of("age",Map.of("ltDays",1))).parameters()).containsExactly(1);
+        assertThat(SearchFilter.compile(Map.of("age",Map.of("ltDays",3650))).parameters()).containsExactly(3650);
         for (Map<String,Object> bounds : List.of(Map.<String,Object>of(), Map.<String,Object>of("gteDays",-1),
                 Map.<String,Object>of("gteDays",1.5), Map.<String,Object>of("gteDays",2147483648L),
                 Map.<String,Object>of("gteDays",200,"ltDays",100), Map.<String,Object>of("gteDays",100,"ltDays",100),
                 Map.<String,Object>of("source","BASELINE","gteDays",0))) {
             assertThatThrownBy(()->SearchFilter.compile(Map.of("age",bounds))).isInstanceOf(RuntimeException.class);
         }
+    }
+    @Test void ageRangesAreFreeFormButAtLeastOnePolicyBinWide() {
+        var bins=SearchProfileContract.current().ageBins();
+        assertThat(bins.widthDays()).isEqualTo(3650);assertThat(bins.openEndedFromDays()).isEqualTo(32850);
+        // 50 to 60 years is exactly one bin and is searched as typed, not snapped to a preset bucket.
+        assertThat(SearchFilter.compile(Map.of("age",Map.of("gteDays",18250,"ltDays",21900))).parameters()).containsExactly(18250,21900);
+        for (Map<String,Object> narrow : List.of(Map.<String,Object>of("gteDays",19000,"ltDays",20000),   // 52-55 years
+                Map.<String,Object>of("gteDays",18250,"ltDays",21899), Map.<String,Object>of("ltDays",3649),
+                Map.<String,Object>of("ltDays",1), Map.<String,Object>of("gteDays",32851)))
+            assertThatThrownBy(()->SearchFilter.compile(Map.of("age",narrow))).hasMessageContaining("at least one 10-year bin");
+        assertThat(SearchFilter.compile(Map.of("age",Map.of("gteDays",32850))).parameters()).containsExactly(32850);
     }
     @Test void categoriesUseRecordedValuesAndOrWithinEachSelection() {
         for (String key : List.of("sex","race","ethnicity")) {
