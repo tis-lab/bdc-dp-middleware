@@ -41,6 +41,8 @@ public class PostgresSearchService {
         if(!liveRoute&&filter.publicTerms()==null)throw new ApiException(BAD_USER_INPUT,"Open search supports only zero, one or two included terms joined by AND; use the DP-Core authenticated route for refinement");
         Map<String,Object> response=transaction(liveRoute?counting:published,liveRoute?"api_counting":"api_public",c->
                 !visualizations.isEmpty()?visualize(c,filter,visualizations):liveRoute?live(c,filter,focus):published(c,filter,focus));
+        // Compatibility shaping happens after disclosure, never before population comparisons.
+        if (settings.syntheticOmitUnmappedSummaries()) SyntheticSummaryCompatibility.omitUnmapped(response);
         enrich(response,filter.concepts(),focus,filter.classes());
         var normalized = normalizeResponse(response);
         // Last disclosure step: invalid output is never returned, even for a small GraphQL selection.
@@ -119,6 +121,10 @@ public class PostgresSearchService {
             all.set(ordinal);studies.computeIfAbsent(r.getString(2),id->new BitSet()).set(ordinal);
             if(all.cardinality()>settings.maxParticipants())throw invalid("Synthetic cohort exceeds configured participant limit");
         });
+        // Membership is already bounded and read in this repeatable-read transaction.
+        // Reuse it instead of re-running the user's filter for every distribution.
+        cohort = SelectedCohort.SQL;
+        params = SelectedCohort.parameters(settings.release(), all);
         List<Cell> cells=new ArrayList<>();
         for(String slot:List.of("sex","race","ethnicity")) {
             String expression=SearchEnums.expression(slot,slot.equals("race")?"v.value":"a."+slot);

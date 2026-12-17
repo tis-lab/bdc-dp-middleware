@@ -47,6 +47,10 @@ final class VisualizationSummary {
             if (all.cardinality() > settings.maxParticipants()) throw invalid("Synthetic cohort exceeds configured participant limit");
             consentGroups.computeIfAbsent(new StudyGroup(r.getString(2),r.getString(3)), k -> new BitSet()).set(ordinal);
         });
+        // The study/consent membership above remains authoritative for disclosure.
+        // Chart queries need only the selected ordinals, not another filter evaluation.
+        cohort = SelectedCohort.SQL;
+        args = SelectedCohort.parameters(settings.release(), all);
         Node total = new Node("", Map.of(), all, List.of());
         // Build all fixed slices before disclosure. Selecting a chart never changes suppression.
         categorical(c, cohort, args);

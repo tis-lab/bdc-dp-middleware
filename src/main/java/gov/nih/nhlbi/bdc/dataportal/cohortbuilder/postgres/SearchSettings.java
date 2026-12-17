@@ -5,9 +5,14 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("app.search")
 public record SearchSettings(@DefaultValue("") String release, @DefaultValue("") String noiseKey,
         @DefaultValue("100000") int maxParticipants, @DefaultValue("1000") int maxCells,
-        @DefaultValue java.util.List<String> stigmatizingTerms) {
+        @DefaultValue java.util.List<String> stigmatizingTerms,
+        @DefaultValue("false") boolean syntheticOmitUnmappedSummaries) {
     public SearchSettings(String release, String noiseKey, int maxParticipants, int maxCells) {
-        this(release, noiseKey, maxParticipants, maxCells, java.util.List.of());
+        this(release, noiseKey, maxParticipants, maxCells, java.util.List.of(), false);
+    }
+    public SearchSettings(String release, String noiseKey, int maxParticipants, int maxCells,
+            java.util.List<String> stigmatizingTerms) {
+        this(release, noiseKey, maxParticipants, maxCells, stigmatizingTerms, false);
     }
     @ConstructorBinding
     public SearchSettings {

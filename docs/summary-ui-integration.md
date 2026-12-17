@@ -136,3 +136,7 @@ The filter still defines the cohort. Do not add a stage parameter or mix these s
 
 See [Visualization summaries](visualization-summary.md) for the full GraphQL query, variables, consent-group fields, ranking, which readings count and quartile behavior.
 Counts are policy-protected distinct participants, never event counts. Render missing or protected distributions as unavailable, not zero; repeated measurements and mixed units must not be combined on the client.
+### Temporary synthetic compatibility mode
+
+For isolated synthetic UI testing, deployments can set `PG_SYNTHETIC_OMIT_UNMAPPED_SUMMARIES=true`. The default is false. This is not a
+profile-validation bypass. It omits summary items that contain an unmapped measurement observation type or unsupported sex, race, ethnicity, procedure status or family-relationship enum label. Allowed labels come from the packaged schema. It does not invent observation mappings or change the clinical meaning of an unknown code.

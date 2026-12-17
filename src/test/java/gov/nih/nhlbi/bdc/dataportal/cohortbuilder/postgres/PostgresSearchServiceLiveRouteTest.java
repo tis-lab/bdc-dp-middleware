@@ -87,6 +87,52 @@ class PostgresSearchServiceLiveRouteTest {
         return (List<Map<String, Object>>) value;
     }
 
+    static java.util.stream.Stream<Map<String,Object>> compatibilityFilters() {
+        return java.util.stream.Stream.of(
+                Map.of("sex", List.of("FEMALE")),
+                Map.of("ethnicity", List.of("HISPANIC_OR_LATINO")),
+                Map.of("age", Map.of("gteDays",18250,"ltDays",25550)),
+                Map.of("age", Map.of("ltDays",14600)));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("compatibilityFilters")
+    void unmappedMeasurementFailsStrictlyButSyntheticModeKeepsTheSameReleasedCohort(Map<String,Object> filter) {
+        liveRows = new PostgresSearchServiceTest.Script()
+                .onRows("FROM hm.release_check", passedChecks())
+                .onRows("SELECT ordinal,research_study_id FROM selected", cohort("S1", range(1, 40)))
+                .on("SELECT CASE a.sex WHEN", row("FEMALE", ordinals(range(1, 40))))
+                .on("FROM selected s JOIN hm.event e",
+                        row("MeasurementObservation", "OBA:2045303", "PRESENT", null, ordinals(range(1, 40))));
+        assertFails(() -> service().search(filter, null, true), Code.UPSTREAM_INVALID_RESPONSE, "Summary Profile");
+        var enabled = new SearchSettings(PostgresSearchServiceTest.RELEASE, PostgresSearchServiceTest.KEY,
+                1000, 1000, List.of(), true);
+        var partial = service(enabled).search(filter, null, true);
+        assertThat(partial).containsEntry("count_mode", "OBFUSCATED").containsEntry("count_status", "REPORTED");
+        assertThat((BigInteger) partial.get("participant_count")).isBetween(BigInteger.valueOf(37), BigInteger.valueOf(43));
+        assertThat(map(partial.get("summary")).get("measurements")).asList().isEmpty();
+        assertThat(map(partial.get("summary")).get("demographics")).asList().isNotEmpty();
+        // Focus only changes output shaping: suppression was already computed for the unknown cell.
+        var focused = service().search(filter, List.of("HP:0000822"), true);
+        assertThat(partial.get("participant_count")).isEqualTo(focused.get("participant_count"));
+        assertThat(partial.get("studies")).isEqualTo(focused.get("studies"));
+        assertThat(map(partial.get("summary")).get("demographics"))
+                .isEqualTo(map(focused.get("summary")).get("demographics"));
+    }
+
+    @Test
+    void summaryDistributionsReuseTheBoundedCohortInsteadOfRepeatingItsFilter() {
+        var filter=Map.<String,Object>of("measurement",Map.of("concept","OMOP:4152194",
+                "operator","GTE","value",130,"unit","mm[Hg]"));
+        service().search(filter,null,true);
+        assertThat(counting.statements.stream().filter(sql -> sql.contains("e.value_numeric>=?"))).hasSize(1);
+        assertThat(counting.statements.stream().filter(sql -> sql.contains("unnest(?::integer[])"))).hasSize(4);
+        for (var args : liveRows.arguments) if (args.size()==2 && args.get(1) instanceof int[] members) {
+            assertThat(args.getFirst()).isEqualTo(PostgresSearchServiceTest.RELEASE);
+            assertThat(members).containsExactly(range(1,40));
+        }
+    }
+
     @Test
     void theCountingRouteReleasesAnObfuscatedCohortCountAndItsListedStudies() {
         var response = service().search(FILTER, null, true);

@@ -144,6 +144,17 @@ class VisualizationSummaryServiceTest {
     // ---- what is asked of the database ----------------------------------------------------------------
 
     @Test
+    void chartsReuseMembershipInsteadOfRepeatingTheMeasurementFilter() {
+        var filter = Map.<String,Object>of("measurement", Map.of("concept", BP,
+                "operator", "GTE", "value", 130, "unit", "mm[Hg]"));
+        service().search(filter, ALL, true);
+        assertThat(counting.statements.stream().filter(sql -> sql.contains("e.value_numeric>=?"))).hasSize(1);
+        assertThat(counting.statements.stream().filter(sql -> sql.contains("unnest(?::integer[])"))).hasSize(2);
+        assertThat((int[])live.arguments.get(2).get(1)).containsExactly(range(1,70));
+        assertThat((int[])live.arguments.get(3).get(1)).containsExactly(range(1,70));
+    }
+
+    @Test
     void noRuntimeValueIsFormattedIntoTheSqlAndEveryLimitAndListIsABoundParameter() {
         live.on("array_agg(DISTINCT s.ordinal", row("Condition", "HP:0000822", ordinals(range(1, 40))))
                 .onRows("readings AS", values("mmHg", 1, 40, 100));
@@ -155,13 +166,13 @@ class VisualizationSummaryServiceTest {
         assertThat(sql).allSatisfy(s -> assertThat(s).contains("LIMIT ?").doesNotContain("LIMIT 1").doesNotContain("CASE"));
         assertThat(sql.get(1)).contains("e.relationship=ANY(?)").doesNotContain("OMOP:45884467");
         assertThat(sql.get(2)).contains("e.concept=ANY(?)").doesNotContain("IN (?").doesNotContain(BP);
-        // Cohort: release then limit. Events: release, the stored codes meaning ONESELF, limit. Labs: release, concepts, limit.
+        // Chart parameters begin with release and the already selected ordinal array.
         var args = live.arguments;
         assertThat(args.get(1)).containsExactly(PostgresSearchServiceTest.RELEASE, 1001L);
-        assertThat(args.get(2).get(1)).isEqualTo(new String[] {"OMOP:45884467", "ONESELF"});
-        assertThat(args.get(2).get(2)).isEqualTo(1001L);
-        assertThat((String[]) args.get(3).get(1)).contains(BP, "BP_SYSTOLIC", "FAST_GLUC_BLD", "OMOP:4156660").doesNotContain("ALBUMIN_IN_BLOOD");
-        assertThat(args.get(3).get(2)).isEqualTo(32001L);
+        assertThat(args.get(2).get(2)).isEqualTo(new String[] {"OMOP:45884467", "ONESELF"});
+        assertThat(args.get(2).get(3)).isEqualTo(1001L);
+        assertThat((String[]) args.get(3).get(2)).contains(BP, "BP_SYSTOLIC", "FAST_GLUC_BLD", "OMOP:4156660").doesNotContain("ALBUMIN_IN_BLOOD");
+        assertThat(args.get(3).get(3)).isEqualTo(32001L);
     }
 
     @Test
@@ -171,7 +182,7 @@ class VisualizationSummaryServiceTest {
 
         service(settings).search(null, List.of("diabetes-labs"), true);
 
-        var concepts = (String[]) live.arguments.get(3).get(1);
+        var concepts = (String[]) live.arguments.get(3).get(2);
         assertThat(concepts).doesNotContain(BP).isSorted();
     }
 
