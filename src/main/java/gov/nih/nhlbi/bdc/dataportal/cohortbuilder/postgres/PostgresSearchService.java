@@ -77,6 +77,7 @@ public class PostgresSearchService {
                     try {
                         Map<String,Object> facets=json.readValue(r.getString(5),new TypeReference<>(){});
                         validatePublic(facets,0);
+                        omitWithheldUnknownEthnicity(facets);
                         // The stored age field is labeled index age while sourced from baseline age.
                         // Do not silently export that semantic mismatch. Index-age refinement uses the DDL field on /auth; published bins are not reinterpreted.
                         facets.remove("participants");response.put("summary",facets);
@@ -85,6 +86,24 @@ public class PostgresSearchService {
         } finally {terms.free();}
         if(!found[0])throw unavailable("No published summary exists for this release/filter; no live fallback is permitted");
         return response;
+    }
+    /** Older synthetic publishers emitted UNKNOWN, which is not an EthnicityEnum value.
+     * Omit only its already-withheld label; never recalculate counts or suppression here.
+     */
+    private static void omitWithheldUnknownEthnicity(Map<String,Object> facets) {
+        if (!(facets.get("demographics") instanceof List<?> summaries)) return;
+        for (Object summary : summaries) {
+            if (!(summary instanceof Map<?,?> demographic)
+                    || !"ethnicity".equals(demographic.get("summarized_slot"))
+                    || !(demographic.get("values") instanceof List<?> values)) continue;
+            values.removeIf(value -> value instanceof Map<?,?> entry
+                    && "UNKNOWN".equals(entry.get("ethnicity"))
+                    && "WITHHELD".equals(entry.get("count_status"))
+                    && "OBFUSCATED".equals(entry.get("count_mode"))
+                    && "ethnicity".equals(entry.get("summarized_slot"))
+                    && entry.get("id") instanceof String id && !id.isBlank()
+                    && entry.keySet().equals(Set.of("id", "ethnicity", "summarized_slot", "count_mode", "count_status")));
+        }
     }
     private static final Set<String> PUBLIC_KEYS=Set.of("participants","demographics","conditions","procedures","drug_exposures","measurements",
         "id","summarized_slot","participant_count","count_mode","count_status","sex","race","ethnicity","bin_low","bin_high","bin_unit",

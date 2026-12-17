@@ -84,6 +84,64 @@ class PostgresSearchServiceTest {
         return (Map<String, Object>) value;
     }
 
+    private static String ethnicityFacets(String unknown) {
+        return """
+            {"demographics":[{"id":"urn:test:ethnicity","summarized_slot":"ethnicity",
+              "count_mode":"OBFUSCATED","count_status":"REPORTED","participant_count":37,
+              "values":[
+                {"id":"urn:test:hispanic","summarized_slot":"ethnicity","ethnicity":"HISPANIC_OR_LATINO",
+                 "count_mode":"OBFUSCATED","count_status":"WITHHELD"},
+                {"id":"urn:test:non-hispanic","summarized_slot":"ethnicity","ethnicity":"NOT_HISPANIC_OR_LATINO",
+                 "count_mode":"OBFUSCATED","count_status":"WITHHELD"},%s]}]}
+            """.formatted(unknown);
+    }
+
+    private static final String UNKNOWN_ETHNICITY = """
+        {"id":"urn:test:unknown","summarized_slot":"ethnicity","ethnicity":"UNKNOWN",
+         "count_mode":"OBFUSCATED","count_status":"WITHHELD"}
+        """;
+
+    @Test
+    void publishedUnknownEthnicityIsOmittedWithoutChangingCountsOrSuppressionOnEitherRoute() {
+        String facets = ethnicityFacets(UNKNOWN_ETHNICITY);
+        publishedRows = new Script().on("FROM hm.public_summary", row("REPORTED", 37, FakeJdbc.texts("S1"), 0, facets));
+        for (boolean authenticated : List.of(false, true)) {
+            var response = service().search(null, null, authenticated);
+            assertThat(response).containsEntry("participant_count", BigInteger.valueOf(37));
+            var demographics = (List<?>) map(response.get("summary")).get("demographics");
+            var ethnicity = map(demographics.getFirst());
+            assertThat(ethnicity).containsEntry("participant_count", BigInteger.valueOf(37));
+            var values = (List<?>) ethnicity.get("values");
+            assertThat(values).hasSize(2);
+            for (Object value : values) {
+                assertThat(map(value)).containsEntry("count_status", "WITHHELD").doesNotContainKey("participant_count");
+            }
+            assertThat(values.toString()).contains("HISPANIC_OR_LATINO", "NOT_HISPANIC_OR_LATINO").doesNotContain("UNKNOWN");
+        }
+        assertThat(counting.connectionsOpened).isZero();
+    }
+
+    @Test
+    void reportedUnknownEthnicityStillFailsProfileValidation() {
+        String unknown = UNKNOWN_ETHNICITY.replace("\"WITHHELD\"", "\"REPORTED\",\"participant_count\":12");
+        publishedRows = new Script().on("FROM hm.public_summary", row("REPORTED", 37, FakeJdbc.texts("S1"), 0, ethnicityFacets(unknown)));
+        assertFails(() -> service().search(null, null, false), Code.UPSTREAM_INVALID_RESPONSE, "Summary Profile");
+    }
+
+    @Test
+    void withheldUnknownWithACountStillFailsDisclosureChecks() {
+        String unknown = UNKNOWN_ETHNICITY.replace("\"WITHHELD\"", "\"WITHHELD\",\"participant_count\":12");
+        publishedRows = new Script().on("FROM hm.public_summary", row("REPORTED", 37, FakeJdbc.texts("S1"), 0, ethnicityFacets(unknown)));
+        assertFails(() -> service().search(null, null, false), Code.UPSTREAM_INVALID_RESPONSE, "count/status mismatch");
+    }
+
+    @Test
+    void otherInvalidEthnicityValuesStillFailProfileValidation() {
+        publishedRows = new Script().on("FROM hm.public_summary", row("REPORTED", 37, FakeJdbc.texts("S1"), 0,
+                ethnicityFacets(UNKNOWN_ETHNICITY.replace("UNKNOWN", "UNRECOGNIZED"))));
+        assertFails(() -> service().search(null, null, false), Code.UPSTREAM_INVALID_RESPONSE, "Summary Profile");
+    }
+
     // ---- start-up ---------------------------------------------------------------------------------
 
     @Test
